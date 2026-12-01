@@ -30,31 +30,36 @@ def _resolve_public_url() -> str:
     return "http://127.0.0.1:8765"
 
 
-_public_url = _resolve_public_url()
-_hosts = [urlsplit(_public_url).hostname or "127.0.0.1"]
-for _env_key in ("VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
-    _h = os.getenv(_env_key, "").strip()
-    if _h and _h not in _hosts:
-        _hosts.append(_h)
+def _build_app() -> FastAPI:
+    public_url = _resolve_public_url()
+    hosts = [urlsplit(public_url).hostname or "127.0.0.1"]
+    for env_key in ("VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+        host = os.getenv(env_key, "").strip()
+        if host and host not in hosts:
+            hosts.append(host)
+    try:
+        return create_app(public_url=public_url, allowed_hosts=hosts)
+    except (CloudError, ValueError) as exc:
+        error_msg = str(exc)
+        fallback = FastAPI()
 
-try:
-    app = create_app(public_url=_public_url, allowed_hosts=_hosts)
-except (CloudError, ValueError) as exc:
-    _error_msg = str(exc)
-    app = FastAPI()
+        @fallback.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
+        def _config_error(path: str = ""):
+            return JSONResponse(
+                {
+                    "error": "Vercel configuration error",
+                    "detail": error_msg,
+                    "required_env": [
+                        "LEARNING_MCP_SUPABASE_URL",
+                        "LEARNING_MCP_SUPABASE_PUBLISHABLE_KEY",
+                        "LEARNING_MCP_WEB_SECRET",
+                        "LEARNING_MCP_WEB_PUBLIC_URL",
+                    ],
+                },
+                status_code=500,
+            )
 
-    @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
-    def _config_error(path: str = ""):
-        return JSONResponse(
-            {
-                "error": "Vercel configuration error",
-                "detail": _error_msg,
-                "required_env": [
-                    "LEARNING_MCP_SUPABASE_URL",
-                    "LEARNING_MCP_SUPABASE_PUBLISHABLE_KEY",
-                    "LEARNING_MCP_WEB_SECRET",
-                    "LEARNING_MCP_WEB_PUBLIC_URL",
-                ],
-            },
-            status_code=500,
-        )
+        return fallback
+
+
+app = _build_app()
