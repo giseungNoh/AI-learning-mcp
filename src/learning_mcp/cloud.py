@@ -277,12 +277,13 @@ class SupabaseRepository:
             if target is None:
                 raise CloudError("연결할 프로젝트를 찾을 수 없습니다.", 404)
         else:
+            from .github import normalize_remote
             for item in existing:
-                if item.get("repository_key") == normalized_key:
+                repo_key = str(item.get("repository_key") or "").removeprefix("remote:")
+                if normalize_remote(repo_key) == normalized_key:
                     target = item
                     break
-                remote = item.get("git_remote") or ""
-                if remote and normalized_key and normalized_key in remote.lower().removesuffix(".git"):
+                if normalize_remote(item.get("git_remote")) == normalized_key:
                     target = item
                     break
 
