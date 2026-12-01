@@ -86,7 +86,11 @@ class LearningService:
             return
         from .cloud import CloudSessionStore
         store = CloudSessionStore()
-        if not store.path.is_file() and not os.getenv("LEARNING_MCP_SUPABASE_ACCESS_TOKEN"):
+        try:
+            has_session = store.path.is_file()
+        except OSError:
+            has_session = False
+        if not has_session and not os.getenv("LEARNING_MCP_SUPABASE_ACCESS_TOKEN"):
             return
 
         def _worker() -> None:

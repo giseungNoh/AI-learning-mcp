@@ -55,7 +55,7 @@
       <section id="project-section" class="content-section" aria-labelledby="projects-title">
         <div class="section-heading"><h2 id="projects-title">연결된 프로젝트</h2><div class="section-actions"><button id="open-github-connect" type="button" class="outline-button">+ GitHub 저장소 연결</button><button id="refresh" class="outline-button"><svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg>새로고침</button></div></div>
         <p id="connection-status" class="connection-status"><span class="status-dot"></span><span>저장소 확인 중</span></p>
-        <div class="table-wrap"><table><thead><tr><th scope="col">프로젝트</th><th scope="col">저장소</th><th scope="col">최근 기록</th></tr></thead><tbody id="project-rows"></tbody></table>
+        <div class="table-wrap"><table><thead><tr><th scope="col">프로젝트</th><th scope="col">저장소</th><th scope="col">최근 기록</th><th scope="col">GitHub</th></tr></thead><tbody id="project-rows"></tbody></table>
           <div id="project-empty" class="empty-state" hidden><h3>아직 연결된 프로젝트가 없습니다.</h3><p>프로젝트의 개발 기록을 가져오면 이곳에 표시됩니다.</p></div>
         </div>
         <div id="project-pager" class="pager" hidden><button id="projects-prev" class="outline-button">이전</button><span id="project-page"></span><button id="projects-next" class="outline-button">다음</button></div>
@@ -84,6 +84,11 @@
             <p class="hint">Fine-grained PAT(Metadata/Contents 읽기 권한) 또는 classic PAT를 입력하면 암호화된 HttpOnly 쿠키에만 안전하게 보관됩니다.</p>
           </form>
         </div>
+        <div class="github-settings">
+          <h3>등록된 기기 및 로컬 경로</h3>
+          <div id="device-list" class="record-list"></div>
+          <p id="device-empty" class="empty-records" hidden>아직 등록된 기기가 없습니다. 로컬에서 `learning-mcp-cloud sync` 또는 Codex/Gemini 작업을 실행하면 자동 등록됩니다.</p>
+        </div>
         <p class="hint">기존 서비스의 인증 설정은 변경하지 않습니다.</p>
       </section>
     </div>
@@ -103,6 +108,14 @@
       <div id="github-repo-list" class="record-list"></div>
       <p id="github-repo-empty" class="empty-records" hidden>표시할 저장소가 없습니다.</p>
       <div id="github-repo-pager" class="pager" hidden><button id="github-repo-prev" type="button" class="outline-button">이전</button><span id="github-repo-page"></span><button id="github-repo-next" type="button" class="outline-button">다음</button></div>
+    </div>
+  </dialog>
+  <dialog id="github-activity-dialog" aria-labelledby="github-activity-title">
+    <div class="dialog-header"><h2 id="github-activity-title">GitHub 커밋 · PR</h2><button id="close-github-activity" type="button" class="outline-button">닫기</button></div>
+    <div class="github-dialog-body">
+      <div class="section-actions"><button id="sync-github-activity-btn" type="button" class="primary-button">최신 커밋·PR 가져오기</button></div>
+      <div id="github-activity-list" class="record-list"></div>
+      <p id="github-activity-empty" class="empty-records" hidden>아직 수집된 커밋이나 PR이 없습니다. 위 버튼을 눌러 가져오세요.</p>
     </div>
   </dialog>
 </body>

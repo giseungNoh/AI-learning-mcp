@@ -129,3 +129,55 @@ class GitHubClient:
             if isinstance(repo, dict) and repo.get("id") and repo.get("full_name")
         ]
         return {"items": items, "page": page, "has_next": has_next}
+
+    @staticmethod
+    def _validate_full_name(full_name: str) -> str:
+        cleaned = full_name.strip().strip("/")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", cleaned):
+            raise ValueError("Invalid GitHub repository full_name")
+        return cleaned
+
+    def list_commits(self, token: str, full_name: str, *, per_page: int = 10) -> list[dict[str, Any]]:
+        repo_name = self._validate_full_name(full_name)
+        per_page = max(1, min(per_page, 30))
+        rows, _ = self._request(f"/repos/{repo_name}/commits?per_page={per_page}", token)
+        if not isinstance(rows, list):
+            return []
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict) or not row.get("sha"):
+                continue
+            commit = row.get("commit") or {}
+            author_info = commit.get("author") or {}
+            message = str(commit.get("message") or "").splitlines()[0].strip() or str(row["sha"])[:7]
+            items.append({
+                "kind": "commit",
+                "external_id": str(row["sha"])[:40],
+                "title": f"[{str(row['sha'])[:7]}] {message[:180]}",
+                "author": str((row.get("author") or {}).get("login") or author_info.get("name") or ""),
+                "html_url": str(row.get("html_url") or f"https://github.com/{repo_name}/commit/{row['sha']}"),
+                "occurred_at": str(author_info.get("date") or ""),
+            })
+        return items
+
+    def list_pull_requests(self, token: str, full_name: str, *, per_page: int = 10) -> list[dict[str, Any]]:
+        repo_name = self._validate_full_name(full_name)
+        per_page = max(1, min(per_page, 30))
+        params = urlencode({"state": "all", "sort": "updated", "direction": "desc", "per_page": per_page})
+        rows, _ = self._request(f"/repos/{repo_name}/pulls?{params}", token)
+        if not isinstance(rows, list):
+            return []
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict) or not row.get("number"):
+                continue
+            state_label = "merged" if row.get("merged_at") else str(row.get("state") or "open")
+            items.append({
+                "kind": "pull_request",
+                "external_id": str(row["number"]),
+                "title": f"PR #{row['number']} ({state_label}): {str(row.get('title') or '').strip()[:160]}",
+                "author": str((row.get("user") or {}).get("login") or ""),
+                "html_url": str(row.get("html_url") or f"https://github.com/{repo_name}/pull/{row['number']}"),
+                "occurred_at": str(row.get("updated_at") or row.get("created_at") or ""),
+            })
+        return items

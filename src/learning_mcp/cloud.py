@@ -336,6 +336,119 @@ class SupabaseRepository:
                 raise
         return {"project": target, "repository": repo_payload}
 
+    def upsert_device_and_roots(self, device_id: str, name: str, platform_name: str,
+                                roots: list[dict[str, Any]]) -> bool:
+        from datetime import datetime, timezone
+        owner = self._owner or self.current_user()
+        now = datetime.now(timezone.utc).isoformat()
+        try:
+            self._request(
+                "/rest/v1/learning_devices?on_conflict=owner_id,id",
+                {"owner_id": owner, "id": device_id, "name": name, "platform": platform_name, "last_seen_at": now},
+                extra_headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+            )
+            for root in roots:
+                self._request(
+                    "/rest/v1/learning_device_project_roots?on_conflict=owner_id,device_id,project_id",
+                    {
+                        "owner_id": owner,
+                        "device_id": device_id,
+                        "project_id": str(root["project_id"]),
+                        "local_path": str(root["local_path"]),
+                        "obsidian_vault": root.get("obsidian_vault"),
+                        "path_exists": bool(root.get("path_exists", True)),
+                        "checked_at": now,
+                    },
+                    extra_headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+                )
+            return True
+        except CloudError as error:
+            if error.status == 404:
+                return False
+            raise
+
+    def list_devices(self) -> list[dict]:
+        owner = self._owner or self.current_user()
+        try:
+            devices = self._request(
+                "/rest/v1/learning_devices?" + urlencode({"select": "*", "owner_id": f"eq.{owner}", "order": "last_seen_at.desc"})
+            )
+            roots = self._request(
+                "/rest/v1/learning_device_project_roots?" + urlencode({"select": "*", "owner_id": f"eq.{owner}"})
+            )
+        except CloudError as error:
+            if error.status == 404:
+                return []
+            raise
+        if not isinstance(devices, list):
+            return []
+        roots_by_device: dict[str, list[dict]] = {}
+        for r in (roots if isinstance(roots, list) else []):
+            roots_by_device.setdefault(str(r.get("device_id", "")), []).append(r)
+        for d in devices:
+            d["roots"] = roots_by_device.get(str(d.get("id", "")), [])
+        return devices
+
+    def delete_device(self, device_id: str) -> None:
+        owner = self._owner or self.current_user()
+        try:
+            self._request(
+                "/rest/v1/learning_devices?" + urlencode({"owner_id": f"eq.{owner}", "id": f"eq.{device_id}"}),
+                method="DELETE",
+            )
+        except CloudError as error:
+            if error.status != 404:
+                raise
+
+    def upsert_github_activities(self, project_id: str, items: list[dict[str, Any]]) -> bool:
+        from datetime import datetime, timezone
+        owner = self._owner or self.current_user()
+        now = datetime.now(timezone.utc).isoformat()
+        if not items:
+            return True
+        payload = [
+            {
+                "owner_id": owner,
+                "project_id": project_id,
+                "kind": str(item["kind"]),
+                "external_id": str(item["external_id"]),
+                "title": str(item["title"]),
+                "author": item.get("author") or None,
+                "html_url": str(item["html_url"]),
+                "occurred_at": str(item.get("occurred_at") or now),
+                "synced_at": now,
+            }
+            for item in items
+        ]
+        try:
+            self._request(
+                "/rest/v1/learning_github_activities?on_conflict=owner_id,project_id,kind,external_id",
+                payload,
+                extra_headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+            )
+            return True
+        except CloudError as error:
+            if error.status == 404:
+                return False
+            raise
+
+    def list_github_activities(self, project_id: str, *, limit: int = 20) -> list[dict]:
+        owner = self._owner or self.current_user()
+        params = urlencode({
+            "select": "*",
+            "owner_id": f"eq.{owner}",
+            "project_id": f"eq.{project_id}",
+            "order": "occurred_at.desc",
+            "limit": max(1, min(limit, 50)),
+        })
+        try:
+            rows = self._request(f"/rest/v1/learning_github_activities?{params}")
+            return rows if isinstance(rows, list) else []
+        except CloudError as error:
+            if error.status == 404:
+                return []
+            raise
+
 
 def load_env_file(path) -> None:
     """Read explicit dotenv settings without shell evaluation or overriding the process."""
@@ -446,9 +559,9 @@ class CloudSessionStore:
         import time
         if os.getenv("LEARNING_MCP_SUPABASE_ACCESS_TOKEN"):
             return CloudSettings.from_env()
-        if not self.path.is_file():
-            return None
         try:
+            if not self.path.is_file():
+                return None
             data = json.loads(self.path.read_text(encoding="utf-8"))
             conn = CloudConnection(str(data["url"]), str(data["publishable_key"]))
             token = str(data["access_token"])
@@ -460,3 +573,22 @@ class CloudSessionStore:
             refreshed = SupabaseAuth(conn).refresh(refresh)
             return self.save(conn, refreshed)
         return CloudSettings(conn.url, conn.publishable_key, token)
+
+
+def get_or_create_device_id(path=None) -> str:
+    """Return a persistent local device identifier stored with 0600 permissions."""
+    from pathlib import Path
+    import secrets
+    target = Path(path) if path is not None else Path(
+        os.getenv("LEARNING_MCP_DEVICE_ID_FILE", Path.home() / ".config" / "learning-mcp" / "device_id")
+    )
+    if target.is_file():
+        existing = target.read_text(encoding="utf-8").strip()
+        if existing:
+            return existing
+    device_id = f"dev-{secrets.token_hex(8)}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write(device_id + "\n")
+    return device_id

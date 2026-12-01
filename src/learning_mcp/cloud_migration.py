@@ -25,6 +25,7 @@ from .cloud import (
     SupabaseAuth,
     SupabaseRepository,
     TABLES,
+    get_or_create_device_id,
     load_env_file,
 )
 from .db import Database
@@ -125,8 +126,43 @@ def load_snapshot(path: Path) -> dict:
     return snapshot
 
 
+def _collect_local_roots(source: Path) -> list[dict]:
+    import tempfile
+    source = source.expanduser().resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="learning-roots-") as tmp:
+        copy = Path(tmp) / "roots.db"
+        origin = sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)
+        target = sqlite3.connect(copy)
+        try:
+            origin.backup(target)
+        finally:
+            target.close()
+            origin.close()
+        db = Database(copy)
+        obsidian_vault = os.getenv("LEARNING_MCP_OBSIDIAN_VAULT") or None
+        with db.connect() as conn:
+            rows = conn.execute("SELECT project_id, root_path FROM project_roots ORDER BY last_seen_at DESC").fetchall()
+        seen: set[str] = set()
+        result: list[dict] = []
+        for row in rows:
+            pid = str(row["project_id"])
+            if pid in seen:
+                continue
+            seen.add(pid)
+            rpath = str(row["root_path"])
+            result.append({
+                "project_id": pid,
+                "local_path": rpath,
+                "obsidian_vault": obsidian_vault,
+                "path_exists": Path(rpath).is_dir(),
+            })
+        return result
+
+
 def sync_sqlite_to_cloud(source: Path, *, store: CloudSessionStore | None = None,
                          include_private_evidence: bool = False) -> dict | None:
+    import platform
+    import socket
     store = store or CloudSessionStore()
     settings = store.load_settings()
     if settings is None:
@@ -134,7 +170,18 @@ def sync_sqlite_to_cloud(source: Path, *, store: CloudSessionStore | None = None
     snapshot = prepare_snapshot(source, include_private_evidence=include_private_evidence)
     repo = SupabaseRepository(settings)
     counts = repo.sync_snapshot(snapshot["tables"])
-    return {"synced": True, "counts": counts}
+    device_synced = False
+    try:
+        roots = _collect_local_roots(source)
+        device_synced = repo.upsert_device_and_roots(
+            get_or_create_device_id(),
+            socket.gethostname(),
+            platform.system().lower(),
+            roots,
+        )
+    except (CloudError, OSError, sqlite3.Error):
+        device_synced = False
+    return {"synced": True, "counts": counts, "device_synced": device_synced}
 
 
 def _google_cli_login(conn: CloudConnection, port: int = 8765) -> dict:
@@ -249,9 +296,11 @@ def main() -> None:
         code_tag = f" [{err.code}]" if err.code else ""
         status_tag = f" (HTTP {err.status})" if err.status else ""
         parser.exit(1, f"Cloud operation failed{status_tag}{code_tag}: {err}\n")
-    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as err:
+    except OSError as err:
+        parser.exit(1, f"Cloud operation failed (OSError: {err.strerror or type(err).__name__}). If port {getattr(args, 'port', 8765)} is in use, stop the process or pass --port.\n")
+    except (ValueError, KeyError, TypeError, sqlite3.Error) as err:
         # Snapshot files and URLs can contain private text. Keep CLI errors bounded.
-        parser.exit(1, f"Cloud operation failed ({type(err).__name__}). Check configuration, schema and snapshot.\n")
+        parser.exit(1, f"Cloud operation failed ({type(err).__name__}: {err}). Check configuration, schema and snapshot.\n")
 
 
 if __name__ == "__main__":

@@ -551,6 +551,53 @@ def create_app(connection: CloudConnection | None = None, *,
         )
         return {"connected": True, "project": result["project"], "repository": result["repository"]}
 
+    @app.get("/api/devices")
+    def devices(request: Request):
+        repo = repository(request)
+        return {"items": repo.list_devices()}
+
+    @app.post("/api/devices/{device_id}/remove")
+    def remove_device(request: Request, device_id: str):
+        if not device_id or len(device_id) > 120:
+            raise HTTPException(400, "잘못된 기기 ID입니다.")
+        repo = repository(request)
+        repo.delete_device(device_id)
+        return {"removed": True}
+
+    def _project_github_full_name(repo, project_id: str) -> str:
+        project = repo.get_record("projects", project_id)
+        if project is None:
+            raise HTTPException(404, "프로젝트를 찾을 수 없습니다.")
+        linked = next((r for r in repo.list_project_repositories() if r.get("project_id") == project_id), None)
+        if linked and linked.get("full_name"):
+            return str(linked["full_name"])
+        norm = normalize_remote(project.get("git_remote"))
+        if norm.startswith("github.com/"):
+            return norm[len("github.com/"):]
+        raise HTTPException(400, "이 프로젝트에는 GitHub 저장소가 연결되어 있지 않습니다.")
+
+    @app.get("/api/projects/{project_id}/github-activity")
+    def project_github_activity(request: Request, project_id: str):
+        if len(project_id) > 200:
+            raise HTTPException(404, "프로젝트를 찾을 수 없습니다.")
+        repo = repository(request)
+        return {"items": repo.list_github_activities(project_id)}
+
+    @app.post("/api/projects/{project_id}/sync-github")
+    def project_sync_github(request: Request, project_id: str):
+        if len(project_id) > 200:
+            raise HTTPException(404, "프로젝트를 찾을 수 없습니다.")
+        repo = repository(request)
+        gh = decode_github(request.cookies.get(GITHUB_COOKIE))
+        if not gh:
+            raise HTTPException(401, "GitHub 계정을 먼저 연결해 주세요.")
+        full_name = _project_github_full_name(repo, project_id)
+        commits = github_client.list_commits(gh["t"], full_name, per_page=10)
+        pulls = github_client.list_pull_requests(gh["t"], full_name, per_page=10)
+        items = commits + pulls
+        persisted = repo.upsert_github_activities(project_id, items)
+        return {"synced": True, "full_name": full_name, "persisted": persisted, "items": items}
+
     return app
 
 

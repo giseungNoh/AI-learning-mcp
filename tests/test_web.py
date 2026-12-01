@@ -28,6 +28,7 @@ class WebTests(unittest.TestCase):
         self.repo.count_records.side_effect = [2, 3, 1]
         self.repo.list_records.return_value = []
         self.repo.get_github_connection.return_value = None
+        self.repo.list_devices.return_value = []
         self.factory = Mock(return_value=self.repo)
         self.github = Mock()
         self.client = TestClient(create_app(CONNECTION, public_url="http://testserver", auth=self.auth,
@@ -297,6 +298,47 @@ class WebTests(unittest.TestCase):
         self.assertEqual(disc.status_code, 200)
         self.assertFalse(disc.json()['authenticated'])
         self.assertEqual(self.client.get('/api/github/repositories').status_code, 401)
+
+    def test_devices_and_github_activity_sync(self):
+        self.login()
+        self.repo.list_devices.return_value = [
+            {'id': 'dev-1', 'name': 'MacBook', 'platform': 'darwin', 'roots': [{'local_path': '/work/app', 'path_exists': True}]}
+        ]
+        devs = self.client.get('/api/devices')
+        self.assertEqual(devs.status_code, 200)
+        self.assertEqual(devs.json()['items'][0]['name'], 'MacBook')
+        self.assertEqual(self.client.post('/api/devices/dev-1/remove', headers=HEADERS, json={}).status_code, 200)
+        self.repo.delete_device.assert_called_once_with('dev-1')
+
+        self.github.get_user.return_value = {
+            'id': 42, 'login': 'octocat', 'name': 'Octo', 'html_url': 'https://github.com/octocat'
+        }
+        self.repo.upsert_github_connection.return_value = {'account_login': 'octocat'}
+        self.client.post('/api/connections/github', headers=HEADERS, json={'token': 'ghp_secret_token_12345'})
+
+        self.repo.get_record.return_value = {
+            'id': 'P-1', 'name': 'AI-learning-mcp', 'git_remote': 'https://github.com/octocat/AI-learning-mcp'
+        }
+        self.repo.list_project_repositories.return_value = []
+        self.github.list_commits.return_value = [{
+            'kind': 'commit', 'external_id': 'abc1234', 'title': '[abc1234] Init',
+            'author': 'octocat', 'html_url': 'https://github.com/octocat/AI-learning-mcp/commit/abc1234',
+            'occurred_at': '2026-12-01T00:00:00Z',
+        }]
+        self.github.list_pull_requests.return_value = [{
+            'kind': 'pull_request', 'external_id': '1', 'title': 'PR #1 (merged): Setup',
+            'author': 'octocat', 'html_url': 'https://github.com/octocat/AI-learning-mcp/pull/1',
+            'occurred_at': '2026-12-01T01:00:00Z',
+        }]
+        self.repo.upsert_github_activities.return_value = True
+        synced = self.client.post('/api/projects/P-1/sync-github', headers=HEADERS, json={})
+        self.assertEqual(synced.status_code, 200)
+        self.assertEqual(synced.json()['full_name'], 'octocat/ai-learning-mcp')
+        self.assertEqual(len(synced.json()['items']), 2)
+        self.repo.list_github_activities.return_value = synced.json()['items']
+        fetched = self.client.get('/api/projects/P-1/github-activity')
+        self.assertEqual(fetched.status_code, 200)
+        self.assertEqual(len(fetched.json()['items']), 2)
 
 
 if __name__ == '__main__':
