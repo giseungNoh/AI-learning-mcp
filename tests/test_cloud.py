@@ -149,6 +149,22 @@ class SupabaseRepositoryTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, expected)
             self.assertNotIn('secret-email', str(caught.exception))
 
+    def test_cloud_session_store_save_load_and_clear(self):
+        import stat
+        from learning_mcp.cloud import CloudSessionStore
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = Path(tmp) / 'session.json'
+            store = CloudSessionStore(session_file)
+            conn = CloudConnection('https://example.supabase.co', 'sb_publishable_test')
+            saved = store.save(conn, {'access_token': 'tok-1', 'refresh_token': 'ref-1', 'expires_in': 3600})
+            self.assertEqual(saved.access_token, 'tok-1')
+            self.assertEqual(stat.S_IMODE(session_file.stat().st_mode), 0o600)
+            loaded = store.load_settings()
+            self.assertIsNotNone(loaded)
+            self.assertEqual(loaded.access_token, 'tok-1')
+            store.clear()
+            self.assertIsNone(store.load_settings())
+
 
 if __name__ == '__main__':
     unittest.main()

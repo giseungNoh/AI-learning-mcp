@@ -10,7 +10,9 @@ Learning MCP 핵심 비즈니스 로직 및 서비스 구현 모듈입니다.
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -63,6 +65,7 @@ class LearningService:
         """환경설정(Settings) 및 데이터베이스(Database) 인스턴스를 초기화합니다."""
         self.settings = settings or Settings.from_env()
         self.db = Database(self.settings.db_path)
+        self._sync_lock = threading.Lock()
         with self.db.connect() as connection:
             legacy = connection.execute("SELECT id, project_root, project_name FROM features "
                                         "WHERE project_id IS NULL").fetchall()
@@ -73,6 +76,32 @@ class LearningService:
                 with self.db.connect() as connection:
                     connection.execute("UPDATE features SET project_id = ? WHERE id = ?",
                                        (project_id, row["id"]))
+
+    def _trigger_cloud_sync(self) -> None:
+        """Best-effort background sync to Supabase when a local cloud session is configured."""
+        if os.getenv("LEARNING_MCP_AUTO_SYNC", "1") == "0":
+            return
+        db_path = Path(self.settings.db_path)
+        if not db_path.is_file():
+            return
+        from .cloud import CloudSessionStore
+        store = CloudSessionStore()
+        if not store.path.is_file() and not os.getenv("LEARNING_MCP_SUPABASE_ACCESS_TOKEN"):
+            return
+
+        def _worker() -> None:
+            if not self._sync_lock.acquire(blocking=False):
+                return
+            try:
+                from .cloud_migration import sync_sqlite_to_cloud
+                sync_sqlite_to_cloud(db_path, store=store)
+            except Exception:
+                # Never fail local Codex/Gemini MCP recording when offline or unmigrated.
+                pass
+            finally:
+                self._sync_lock.release()
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _feature(self, feature_id: str) -> dict[str, Any]:
         """
@@ -228,6 +257,7 @@ class LearningService:
         sync_job_id = None
         if created and session_file:
             sync_job_id = self.request_session_sync(feature["id"], session_file, "start")["job_id"]
+        self._trigger_cloud_sync()
         return {
             "feature": feature,
             "created": created,
@@ -287,6 +317,7 @@ class LearningService:
                         "finished_at": feature.get("finished_at")}
             already_completed = True
         review = self.request_feature_review(feature_id) if request_review else {"queued": False}
+        self._trigger_cloud_sync()
         return {"feature": finished, "already_completed": already_completed, "review": review}
 
     def get_system_status(self, project_root: str | None = None) -> dict[str, Any]:
@@ -363,6 +394,7 @@ class LearningService:
         self.capture_event(feature["project_root"], "user_decision" if decided_by == "human" else "decision_candidate",
                            {"question": question, "chosen": chosen_option, "reason": reason}, feature_id,
                            fingerprint=f"decision:{decision_id}")
+        self._trigger_cloud_sync()
         return {"id": decision_id, "ref": f"decision:{decision_id}", "saved": True}
 
     def record_debug_attempt(
@@ -403,6 +435,7 @@ class LearningService:
         self.capture_event(feature["project_root"], "debug_hypothesis",
                            {"symptom": symptom, "hypotheses": hypotheses, "outcome": outcome}, feature_id,
                            fingerprint=f"debug:{attempt_id}")
+        self._trigger_cloud_sync()
         return {"id": attempt_id, "ref": f"debug:{attempt_id}", "saved": True}
 
     def sync_codex_session(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import hashlib
 import json
 import os
@@ -11,7 +12,16 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-from .cloud import CloudError, CloudSettings, SupabaseRepository, TABLES
+from .cloud import (
+    CloudConnection,
+    CloudError,
+    CloudSessionStore,
+    CloudSettings,
+    SupabaseAuth,
+    SupabaseRepository,
+    TABLES,
+    load_env_file,
+)
 from .db import Database
 from .redaction import redact_text
 
@@ -110,25 +120,64 @@ def load_snapshot(path: Path) -> dict:
     return snapshot
 
 
+def sync_sqlite_to_cloud(source: Path, *, store: CloudSessionStore | None = None,
+                         include_private_evidence: bool = False) -> dict | None:
+    store = store or CloudSessionStore()
+    settings = store.load_settings()
+    if settings is None:
+        return None
+    snapshot = prepare_snapshot(source, include_private_evidence=include_private_evidence)
+    repo = SupabaseRepository(settings)
+    counts = repo.sync_snapshot(snapshot["tables"])
+    return {"synced": True, "counts": counts}
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Prepare or import a user-scoped Supabase snapshot")
+    parser = argparse.ArgumentParser(description="Prepare, sync, or import a user-scoped Supabase snapshot")
     commands = parser.add_subparsers(dest="command", required=True)
     prepare = commands.add_parser("prepare", help="Read-only local preparation; never contacts Supabase")
     prepare.add_argument("--source", type=Path, required=True)
     prepare.add_argument("--output", type=Path)
     prepare.add_argument("--include-private-evidence", action="store_true")
+    login_cmd = commands.add_parser("login", help="Sign in to Supabase and store a 0600 local session for auto-sync")
+    login_cmd.add_argument("--email", required=True)
+    login_cmd.add_argument("--env-file", type=Path, default=Path(".env"))
+    commands.add_parser("logout", help="Remove the stored local Supabase session")
     commands.add_parser("check", help="Verify the Supabase user and read access; no data writes")
     upload = commands.add_parser("import", help="Explicitly upload a reviewed snapshot in one transaction")
     upload.add_argument("snapshot", type=Path)
+    sync_cmd = commands.add_parser("sync", help="Sync local SQLite learning records to Supabase")
+    sync_cmd.add_argument("--source", type=Path, default=Path(os.getenv("LEARNING_MCP_DB", "data/learning.db")))
+    sync_cmd.add_argument("--include-private-evidence", action="store_true")
     args = parser.parse_args()
     try:
+        store = CloudSessionStore()
         if args.command == "prepare":
             snapshot = prepare_snapshot(args.source, include_private_evidence=args.include_private_evidence)
             if args.output:
                 save_snapshot(args.output, snapshot)
             result = {"uploaded": False, "snapshot_saved": bool(args.output), **snapshot["manifest"]}
+        elif args.command == "login":
+            if args.env_file.is_file():
+                load_env_file(args.env_file)
+            conn = CloudConnection.from_env()
+            password = getpass.getpass("Supabase account password: ")
+            auth_data = SupabaseAuth(conn).sign_in(args.email.strip(), password)
+            settings = store.save(conn, auth_data)
+            user = SupabaseAuth(conn).user(settings.access_token)
+            result = {"authenticated": True, "email": user.get("email"), "session_file": str(store.path)}
+        elif args.command == "logout":
+            store.clear()
+            result = {"authenticated": False}
+        elif args.command == "sync":
+            synced = sync_sqlite_to_cloud(args.source, store=store,
+                                          include_private_evidence=args.include_private_evidence)
+            if synced is None:
+                raise CloudError("No local Supabase session; run `learning-mcp-cloud login --email ...` first")
+            result = synced
         else:
-            repo = SupabaseRepository(CloudSettings.from_env())
+            settings = store.load_settings() or CloudSettings.from_env()
+            repo = SupabaseRepository(settings)
             if args.command == "check":
                 repo.current_user()
                 repo.list_records("projects", limit=1)

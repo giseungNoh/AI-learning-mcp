@@ -194,6 +194,19 @@ class SupabaseRepository:
             raise CloudError("Import counts differ; check cloud state before retrying")
         return result
 
+    def sync_snapshot(self, tables: dict[str, list[dict]]) -> dict:
+        if set(tables) - set(TABLES):
+            raise ValueError("Unsupported sync table")
+        if any(not isinstance(rows, list) or any(not isinstance(row, dict) or "owner_id" in row
+               for row in rows) for rows in tables.values()):
+            raise ValueError("Invalid sync rows")
+        self.current_user()
+        result = self._request("/rest/v1/rpc/learning_sync_snapshot", {"p_tables": tables})
+        expected = {table: len(rows) for table, rows in tables.items()}
+        if result != expected:
+            raise CloudError("Sync counts differ; check cloud state before retrying")
+        return result
+
     def get_github_connection(self) -> dict | None:
         owner = self._owner or self.current_user()
         params = urlencode({"select": "host,account_id,account_login,auth_method,verified_at",
@@ -392,3 +405,58 @@ class SupabaseAuth:
 
     def user(self, access_token: str) -> dict:
         return self.request("/user", token=access_token)
+
+
+class CloudSessionStore:
+    """Manage a user's local Supabase session file (0600) for CLI and background sync."""
+
+    def __init__(self, path=None):
+        from pathlib import Path
+        default = Path(os.getenv("LEARNING_MCP_CLOUD_SESSION", Path.home() / ".config" / "learning-mcp" / "session.json"))
+        self.path = Path(path) if path is not None else default
+
+    def save(self, connection: CloudConnection, auth_data: dict) -> CloudSettings:
+        import time
+        token = str(auth_data["access_token"])
+        refresh = str(auth_data["refresh_token"])
+        ttl = max(60, int(auth_data.get("expires_in", 3600)))
+        payload = {
+            "url": connection.url,
+            "publishable_key": connection.publishable_key,
+            "access_token": token,
+            "refresh_token": refresh,
+            "expires_at": time.time() + ttl,
+        }
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+        os.replace(tmp, self.path)
+        return CloudSettings(connection.url, connection.publishable_key, token)
+
+    def clear(self) -> None:
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+
+    def load_settings(self) -> CloudSettings | None:
+        import time
+        if os.getenv("LEARNING_MCP_SUPABASE_ACCESS_TOKEN"):
+            return CloudSettings.from_env()
+        if not self.path.is_file():
+            return None
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            conn = CloudConnection(str(data["url"]), str(data["publishable_key"]))
+            token = str(data["access_token"])
+            refresh = str(data["refresh_token"])
+            expires_at = float(data.get("expires_at", 0))
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if expires_at <= time.time() + 60:
+            refreshed = SupabaseAuth(conn).refresh(refresh)
+            return self.save(conn, refreshed)
+        return CloudSettings(conn.url, conn.publishable_key, token)
