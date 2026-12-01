@@ -86,8 +86,15 @@
         </div>
         <div class="github-settings">
           <h3>등록된 기기 및 로컬 경로</h3>
+          <form id="device-register-form" class="github-form">
+            <div class="github-input-row">
+              <input id="device-name" type="text" maxlength="120" placeholder="기기 이름 (예: 내 맥북 에어)">
+              <input id="device-local-path" type="text" maxlength="400" placeholder="로컬 경로 (선택, 예: /Users/.../AI-learning-mcp)">
+              <button id="device-register-btn" type="submit" class="primary-button">이 기기 등록하기</button>
+            </div>
+          </form>
           <div id="device-list" class="record-list"></div>
-          <p id="device-empty" class="empty-records" hidden>아직 등록된 기기가 없습니다. 로컬에서 `learning-mcp-cloud sync` 또는 Codex/Gemini 작업을 실행하면 자동 등록됩니다.</p>
+          <p id="device-empty" class="empty-records" hidden>아직 등록된 기기가 없습니다. 위 버튼으로 바로 등록할 수 있습니다.</p>
         </div>
         <p class="hint">기존 서비스의 인증 설정은 변경하지 않습니다.</p>
       </section>

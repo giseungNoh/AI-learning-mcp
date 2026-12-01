@@ -141,7 +141,7 @@ def _collect_local_roots(source: Path) -> list[dict]:
         db = Database(copy)
         obsidian_vault = os.getenv("LEARNING_MCP_OBSIDIAN_VAULT") or None
         with db.connect() as conn:
-            rows = conn.execute("SELECT project_id, root_path FROM project_roots ORDER BY last_seen_at DESC").fetchall()
+            rows = conn.execute("SELECT project_id, local_root FROM project_roots ORDER BY last_seen_at DESC").fetchall()
         seen: set[str] = set()
         result: list[dict] = []
         for row in rows:
@@ -149,7 +149,7 @@ def _collect_local_roots(source: Path) -> list[dict]:
             if pid in seen:
                 continue
             seen.add(pid)
-            rpath = str(row["root_path"])
+            rpath = str(row["local_root"])
             result.append({
                 "project_id": pid,
                 "local_path": rpath,

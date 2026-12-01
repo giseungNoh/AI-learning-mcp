@@ -52,6 +52,14 @@ class GitHubRepoLink(BaseModel):
     project_id: str | None = Field(default=None, max_length=200)
 
 
+class DeviceRegisterInput(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    platform: str = Field(default="web", min_length=1, max_length=40)
+    device_id: str | None = Field(default=None, max_length=120)
+    project_id: str | None = Field(default=None, max_length=200)
+    local_path: str | None = Field(default=None, max_length=400)
+
+
 @dataclass
 class Session:
     token: str = field(repr=False)
@@ -555,6 +563,22 @@ def create_app(connection: CloudConnection | None = None, *,
     def devices(request: Request):
         repo = repository(request)
         return {"items": repo.list_devices()}
+
+    @app.post("/api/devices/register")
+    def register_device(request: Request, body: DeviceRegisterInput):
+        repo = repository(request)
+        dev_id = (body.device_id or "").strip() or f"dev-{secrets.token_hex(8)}"
+        roots: list[dict] = []
+        if body.project_id and body.local_path and body.local_path.strip():
+            roots.append({
+                "project_id": body.project_id.strip(),
+                "local_path": body.local_path.strip(),
+                "path_exists": True,
+            })
+        persisted = repo.upsert_device_and_roots(dev_id, body.name.strip(), body.platform.strip(), roots)
+        if not persisted:
+            raise HTTPException(400, "Supabase에 202612010004_devices_and_github_sync.sql 마이그레이션을 먼저 적용해 주세요.")
+        return {"registered": True, "device_id": dev_id}
 
     @app.post("/api/devices/{device_id}/remove")
     def remove_device(request: Request, device_id: str):
