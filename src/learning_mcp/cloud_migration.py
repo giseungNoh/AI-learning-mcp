@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import getpass
 import hashlib
 import json
 import os
 import re
+import secrets
 import sqlite3
 import tempfile
+import webbrowser
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from .cloud import (
     CloudConnection,
@@ -132,6 +137,55 @@ def sync_sqlite_to_cloud(source: Path, *, store: CloudSessionStore | None = None
     return {"synced": True, "counts": counts}
 
 
+def _google_cli_login(conn: CloudConnection, port: int = 8765) -> dict:
+    verifier = secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    redirect_to = f"http://127.0.0.1:{port}/auth/callback"
+    received: dict[str, str] = {}
+
+    class _CallbackHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            parsed = urlsplit(self.path)
+            if parsed.path != "/auth/callback":
+                self.send_response(404)
+                self.end_headers()
+                return
+            qs = parse_qs(parsed.query)
+            if "code" in qs:
+                received["code"] = qs["code"][0]
+            elif "error" in qs:
+                received["error"] = qs["error"][0]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            msg = "Google 로그인이 완료되었습니다. 이 창을 닫고 터미널을 확인해 주세요." if "code" in received else "Google 로그인이 취소되었거나 실패했습니다."
+            self.wfile.write(f"<!doctype html><meta charset=utf-8><body style='font-family:sans-serif;padding:40px'><h2>{msg}</h2></body>".encode("utf-8"))
+
+        def log_message(self, format, *args):
+            return
+
+    server = HTTPServer(("127.0.0.1", port), _CallbackHandler)
+    server.timeout = 120
+    params = urlencode({
+        "provider": "google",
+        "redirect_to": redirect_to,
+        "code_challenge": challenge,
+        "code_challenge_method": "s256",
+        "prompt": "select_account",
+    })
+    auth_url = f"{conn.url.rstrip('/')}/auth/v1/authorize?{params}"
+    print(f"브라우저에서 Google 로그인을 진행해 주세요:\n{auth_url}", flush=True)
+    webbrowser.open(auth_url)
+    try:
+        while not received:
+            server.handle_request()
+    finally:
+        server.server_close()
+    if "code" not in received:
+        raise CloudError("Google 로그인 코드를 받지 못했습니다.", 401, "oauth_incomplete")
+    return SupabaseAuth(conn).exchange_code(received["code"], verifier)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Prepare, sync, or import a user-scoped Supabase snapshot")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -140,7 +194,9 @@ def main() -> None:
     prepare.add_argument("--output", type=Path)
     prepare.add_argument("--include-private-evidence", action="store_true")
     login_cmd = commands.add_parser("login", help="Sign in to Supabase and store a 0600 local session for auto-sync")
-    login_cmd.add_argument("--email", required=True)
+    login_cmd.add_argument("--email")
+    login_cmd.add_argument("--google", action="store_true", help="Sign in using Google OAuth in your browser")
+    login_cmd.add_argument("--port", type=int, default=8765)
     login_cmd.add_argument("--env-file", type=Path, default=Path(".env"))
     commands.add_parser("logout", help="Remove the stored local Supabase session")
     commands.add_parser("check", help="Verify the Supabase user and read access; no data writes")
@@ -161,8 +217,11 @@ def main() -> None:
             if args.env_file.is_file():
                 load_env_file(args.env_file)
             conn = CloudConnection.from_env()
-            password = getpass.getpass("Supabase account password: ")
-            auth_data = SupabaseAuth(conn).sign_in(args.email.strip(), password)
+            if args.google or not args.email:
+                auth_data = _google_cli_login(conn, port=args.port)
+            else:
+                password = getpass.getpass("Supabase account password: ")
+                auth_data = SupabaseAuth(conn).sign_in(args.email.strip(), password)
             settings = store.save(conn, auth_data)
             user = SupabaseAuth(conn).user(settings.access_token)
             result = {"authenticated": True, "email": user.get("email"), "session_file": str(store.path)}
@@ -186,9 +245,13 @@ def main() -> None:
                 snapshot = load_snapshot(args.snapshot)
                 result = {"uploaded": True, "counts": repo.import_snapshot(snapshot["tables"])}
         print(json.dumps(result, ensure_ascii=False, indent=2))
-    except (CloudError, ValueError, KeyError, TypeError, OSError, sqlite3.Error):
+    except CloudError as err:
+        code_tag = f" [{err.code}]" if err.code else ""
+        status_tag = f" (HTTP {err.status})" if err.status else ""
+        parser.exit(1, f"Cloud operation failed{status_tag}{code_tag}: {err}\n")
+    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as err:
         # Snapshot files and URLs can contain private text. Keep CLI errors bounded.
-        parser.exit(1, "Cloud operation failed. Check configuration, schema and snapshot; no secret details were printed.\n")
+        parser.exit(1, f"Cloud operation failed ({type(err).__name__}). Check configuration, schema and snapshot.\n")
 
 
 if __name__ == "__main__":
