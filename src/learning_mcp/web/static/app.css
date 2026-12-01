@@ -9,3 +9,12 @@ dialog{width:min(800px,calc(100% - 32px));max-height:85dvh;border:1px solid var(
 @media(prefers-reduced-motion:no-preference){button,a,input,select{transition:background-color .12s,color .12s,border-color .12s}}
 @media(min-width:1001px){:root{--sidebar:254px}h1{font-size:44px}.subtitle{font-size:21px}.metrics{padding-bottom:22px}h2{font-size:28px}.connection-status{margin-bottom:24px}.empty-state{padding-top:65px;padding-bottom:69px}.empty-state h3{font-size:22px}.empty-state p{font-size:20px}.record-section{margin-top:47px}select{min-width:229px}}
 .google-button{width:100%;min-height:48px;font-size:16px;font-weight:600}.auth-divider{display:flex;align-items:center;gap:16px;color:var(--muted);font-size:13px;margin:21px 0 8px}.auth-divider::before,.auth-divider::after{content:"";height:1px;background:var(--line);flex:1}
+.section-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.github-settings{margin:24px 0 16px;padding:16px;border:1px solid var(--line);border-radius:10px}
+.github-settings h3{margin:0 0 8px;font-size:16px}
+.github-form label{display:block;font-size:13px;font-weight:600;margin:12px 0 6px}
+.github-input-row,.github-search-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.github-input-row input,.github-search-row input{flex:1;min-width:220px}
+.github-dialog-body{display:flex;flex-direction:column;gap:12px;min-width:min(560px,82vw)}
+.github-target-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px}
+.github-target-row select{flex:1;min-width:200px}

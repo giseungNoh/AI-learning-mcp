@@ -53,7 +53,7 @@
       </section>
 
       <section id="project-section" class="content-section" aria-labelledby="projects-title">
-        <div class="section-heading"><h2 id="projects-title">연결된 프로젝트</h2><button id="refresh" class="outline-button"><svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg>새로고침</button></div>
+        <div class="section-heading"><h2 id="projects-title">연결된 프로젝트</h2><div class="section-actions"><button id="open-github-connect" type="button" class="outline-button">+ GitHub 저장소 연결</button><button id="refresh" class="outline-button"><svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg>새로고침</button></div></div>
         <p id="connection-status" class="connection-status"><span class="status-dot"></span><span>저장소 확인 중</span></p>
         <div class="table-wrap"><table><thead><tr><th scope="col">프로젝트</th><th scope="col">저장소</th><th scope="col">최근 기록</th></tr></thead><tbody id="project-rows"></tbody></table>
           <div id="project-empty" class="empty-state" hidden><h3>아직 연결된 프로젝트가 없습니다.</h3><p>프로젝트의 개발 기록을 가져오면 이곳에 표시됩니다.</p></div>
@@ -68,9 +68,42 @@
         <div id="record-pager" class="pager" hidden><button id="records-prev" class="outline-button">이전</button><span id="record-page"></span><button id="records-next" class="outline-button">다음</button></div>
       </section>
 
-      <section id="settings-section" class="content-section" hidden><h2>연결 설정</h2><dl id="settings-list" class="settings-list"></dl><p class="hint">기존 서비스의 인증 설정은 변경하지 않습니다.</p></section>
+      <section id="settings-section" class="content-section" hidden>
+        <h2>연결 설정</h2>
+        <dl id="settings-list" class="settings-list"></dl>
+        <div class="github-settings">
+          <h3>GitHub 계정 연결</h3>
+          <p id="github-status-text" class="hint">연결 상태 확인 중...</p>
+          <form id="github-connect-form" class="github-form">
+            <label for="github-token">GitHub Personal Access Token</label>
+            <div class="github-input-row">
+              <input id="github-token" type="password" autocomplete="off" minlength="10" maxlength="300" placeholder="github_pat_... 또는 ghp_...">
+              <button id="github-connect-btn" type="submit" class="primary-button">연결하기</button>
+              <button id="github-disconnect-btn" type="button" class="outline-button" hidden>연결 해제</button>
+            </div>
+            <p class="hint">Fine-grained PAT(Metadata/Contents 읽기 권한) 또는 classic PAT를 입력하면 암호화된 HttpOnly 쿠키에만 안전하게 보관됩니다.</p>
+          </form>
+        </div>
+        <p class="hint">기존 서비스의 인증 설정은 변경하지 않습니다.</p>
+      </section>
     </div>
   </main>
   <dialog id="detail-dialog" aria-labelledby="detail-title"><div class="dialog-header"><h2 id="detail-title">기록 상세</h2><button id="close-detail" class="outline-button">닫기</button></div><dl id="detail-content" class="detail-content"></dl></dialog>
+  <dialog id="github-dialog" aria-labelledby="github-dialog-title">
+    <div class="dialog-header"><h2 id="github-dialog-title">GitHub 저장소 연결</h2><button id="close-github-dialog" type="button" class="outline-button">닫기</button></div>
+    <div class="github-dialog-body">
+      <div class="github-search-row">
+        <input id="github-repo-query" type="search" maxlength="100" placeholder="저장소 이름 검색 (예: AI-learning-mcp)">
+        <button id="github-repo-search" type="button" class="outline-button">검색</button>
+      </div>
+      <div class="github-target-row">
+        <label for="github-target-project">연결 대상 프로젝트</label>
+        <select id="github-target-project"><option value="">자동 매칭 또는 새 프로젝트 생성</option></select>
+      </div>
+      <div id="github-repo-list" class="record-list"></div>
+      <p id="github-repo-empty" class="empty-records" hidden>표시할 저장소가 없습니다.</p>
+      <div id="github-repo-pager" class="pager" hidden><button id="github-repo-prev" type="button" class="outline-button">이전</button><span id="github-repo-page"></span><button id="github-repo-next" type="button" class="outline-button">다음</button></div>
+    </div>
+  </dialog>
 </body>
 </html>

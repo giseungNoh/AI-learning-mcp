@@ -24,17 +24,32 @@ from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ..cloud import CloudConnection, CloudError, CloudSettings, SupabaseAuth, SupabaseRepository, TABLES, load_env_file
+from ..github import GitHubClient, normalize_remote
 
 
 ROOT = Path(__file__).parent
 COOKIE = "learning_session"
 OAUTH_COOKIE = "learning_oauth"
+GITHUB_COOKIE = "learning_github"
 RECORD_TYPES = ("features", "decisions", "debug_attempts", "reviews", "daily_reviews", "concepts")
 
 
 class Credentials(BaseModel):
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=1, max_length=256)
+
+
+class GitHubTokenInput(BaseModel):
+    token: str = Field(min_length=10, max_length=300)
+
+
+class GitHubRepoLink(BaseModel):
+    repository_id: int = Field(gt=0)
+    full_name: str = Field(min_length=3, max_length=200)
+    html_url: str = Field(min_length=10, max_length=300)
+    default_branch: str = Field(default="main", min_length=1, max_length=120)
+    private: bool = False
+    project_id: str | None = Field(default=None, max_length=200)
 
 
 @dataclass
@@ -58,7 +73,8 @@ def _derive_fernet(secret: str | None) -> Fernet:
 
 def create_app(connection: CloudConnection | None = None, *,
                public_url: str = "http://127.0.0.1:8765", auth=None, repository_factory=None,
-               session_secret: str | None = None, allowed_hosts: list[str] | None = None) -> FastAPI:
+               session_secret: str | None = None, allowed_hosts: list[str] | None = None,
+               github=None) -> FastAPI:
     connection = connection or CloudConnection.from_env()
     origin = urlsplit(public_url)
     if (origin.scheme not in ("http", "https") or not origin.hostname or origin.username
@@ -74,6 +90,7 @@ def create_app(connection: CloudConnection | None = None, *,
     templates = Jinja2Templates(directory=ROOT / "templates")
     auth = auth or SupabaseAuth(connection)
     factory = repository_factory or SupabaseRepository
+    github_client = github or GitHubClient()
     fernet = _derive_fernet(session_secret if session_secret is not None else os.getenv("LEARNING_MCP_WEB_SECRET"))
     revoked_sessions: dict[str, float] = {}
     used_oauth: dict[str, float] = {}
@@ -241,6 +258,24 @@ def create_app(connection: CloudConnection | None = None, *,
                 revoke_cookie(raw)
                 raise HTTPException(401, "다시 로그인해 주세요.") from None
         return session
+
+    def encode_github(token: str, user: dict) -> str:
+        payload = json.dumps(
+            {"t": token, "id": int(user["id"]), "login": str(user["login"]), "url": str(user.get("html_url", ""))},
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return fernet.encrypt(payload).decode("ascii")
+
+    def decode_github(raw: str | None) -> dict | None:
+        if not raw or len(raw) > 4096:
+            return None
+        try:
+            data = json.loads(fernet.decrypt(raw.encode("ascii"), ttl=2592000))
+            if not isinstance(data.get("t"), str) or not data.get("login"):
+                return None
+            return data
+        except (InvalidToken, KeyError, TypeError, ValueError, UnicodeDecodeError):
+            return None
 
     def repository(request: Request):
         session = active_session(request)
@@ -412,10 +447,103 @@ def create_app(connection: CloudConnection | None = None, *,
 
     @app.get("/api/settings")
     def settings(request: Request):
-        active_session(request)
+        repo = repository(request)
+        gh = decode_github(request.cookies.get(GITHUB_COOKIE))
+        db_conn = repo.get_github_connection()
+        if gh:
+            gh_status = f"연결됨 (@{gh['login']})"
+        elif db_conn:
+            gh_status = f"이 기기에서 토큰 재확인 필요 (@{db_conn.get('account_login', '')})"
+        else:
+            gh_status = "아직 연결하지 않음"
         return {"storage": "Supabase", "project_host": urlsplit(connection.url).hostname,
-                "github": "아직 연결하지 않음", "obsidian": "기기 연결 기능 준비 중",
+                "github": gh_status, "obsidian": "기기 연결 기능 준비 중",
                 "recording": "기존 MCP 기록의 자동 중앙 전송 준비 중"}
+
+    @app.get("/api/connections/github")
+    def github_status(request: Request):
+        repo = repository(request)
+        gh = decode_github(request.cookies.get(GITHUB_COOKIE))
+        db_conn = repo.get_github_connection()
+        if gh:
+            return {
+                "authenticated": True,
+                "account_login": gh["login"],
+                "account_url": gh.get("url") or f"https://github.com/{gh['login']}",
+                "persisted": db_conn is not None,
+            }
+        return {
+            "authenticated": False,
+            "account_login": db_conn.get("account_login") if db_conn else None,
+            "account_url": None,
+            "persisted": db_conn is not None,
+        }
+
+    @app.post("/api/connections/github")
+    def github_connect(request: Request, body: GitHubTokenInput):
+        repo = repository(request)
+        token = body.token.strip()
+        user = github_client.get_user(token)
+        persisted = repo.upsert_github_connection(user["id"], user["login"], "pat") is not None
+        response = JSONResponse({
+            "authenticated": True,
+            "account_login": user["login"],
+            "account_url": user["html_url"],
+            "persisted": persisted,
+        })
+        response.set_cookie(
+            GITHUB_COOKIE,
+            encode_github(token, user),
+            httponly=True,
+            secure=origin.scheme == "https",
+            samesite="strict",
+            max_age=2592000,
+            path="/",
+        )
+        return response
+
+    @app.post("/api/connections/github/disconnect")
+    def github_disconnect(request: Request):
+        repo = repository(request)
+        repo.delete_github_connection()
+        response = JSONResponse({"authenticated": False})
+        response.delete_cookie(GITHUB_COOKIE, path="/", secure=origin.scheme == "https",
+                               httponly=True, samesite="strict")
+        return response
+
+    @app.get("/api/github/repositories")
+    def github_repositories(request: Request, page: int = 1, q: str = ""):
+        active_session(request)
+        gh = decode_github(request.cookies.get(GITHUB_COOKIE))
+        if not gh:
+            raise HTTPException(401, "GitHub 계정을 먼저 연결해 주세요.")
+        if page < 1 or len(q) > 100:
+            raise HTTPException(400, "잘못된 검색 또는 페이지입니다.")
+        return github_client.list_repositories(gh["t"], page=page, query=q)
+
+    @app.post("/api/projects/connect-github")
+    def github_connect_repo(request: Request, body: GitHubRepoLink):
+        repo = repository(request)
+        gh = decode_github(request.cookies.get(GITHUB_COOKIE))
+        if not gh:
+            raise HTTPException(401, "GitHub 계정을 먼저 연결해 주세요.")
+        parsed = urlsplit(body.html_url)
+        if parsed.scheme != "https" or parsed.hostname != "github.com":
+            raise HTTPException(400, "올바른 GitHub 저장소 주소를 확인해 주세요.")
+        normalized = normalize_remote(body.html_url)
+        result = repo.connect_github_repository(
+            project_id=body.project_id,
+            repo={
+                "id": body.repository_id,
+                "name": body.full_name.split("/")[-1],
+                "full_name": body.full_name,
+                "html_url": body.html_url,
+                "default_branch": body.default_branch,
+                "private": body.private,
+            },
+            normalized_key=normalized,
+        )
+        return {"connected": True, "project": result["project"], "repository": result["repository"]}
 
     return app
 

@@ -83,18 +83,26 @@ class SupabaseRepository:
         self._owner: str | None = None
         self._http = build_opener(_NoRedirect())
 
-    def _request(self, path: str, data: Any = None) -> Any:
+    def _request(self, path: str, data: Any = None, *, method: str | None = None,
+                 extra_headers: dict[str, str] | None = None) -> Any:
+        headers = {
+            "apikey": self.settings.publishable_key,
+            "Authorization": "Bearer " + self.settings.access_token,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        if extra_headers:
+            headers.update(extra_headers)
         request = Request(
             self.settings.url.rstrip("/") + path,
             data=None if data is None else json.dumps(data, ensure_ascii=False).encode(),
-            headers={"apikey": self.settings.publishable_key,
-                     "Authorization": "Bearer " + self.settings.access_token,
-                     "Content-Type": "application/json", "Accept": "application/json"},
-            method="GET" if data is None else "POST",
+            headers=headers,
+            method=method or ("GET" if data is None else "POST"),
         )
         try:
             with self._http.open(request, timeout=30) as response:
-                return json.load(response)
+                raw = response.read()
+                return json.loads(raw) if raw else None
         except HTTPError as error:
             code = error.code
             error.close()
@@ -184,6 +192,132 @@ class SupabaseRepository:
         if result != expected:
             raise CloudError("Import counts differ; check cloud state before retrying")
         return result
+
+    def get_github_connection(self) -> dict | None:
+        owner = self._owner or self.current_user()
+        params = urlencode({"select": "host,account_id,account_login,auth_method,verified_at",
+                            "owner_id": f"eq.{owner}", "host": "eq.github.com", "limit": 1})
+        try:
+            rows = self._request(f"/rest/v1/learning_github_connections?{params}")
+        except CloudError as error:
+            if error.status == 404:
+                return None
+            raise
+        if not isinstance(rows, list):
+            return None
+        return rows[0] if rows else None
+
+    def upsert_github_connection(self, account_id: int, account_login: str, auth_method: str = "pat") -> dict | None:
+        from datetime import datetime, timezone
+        self._owner or self.current_user()
+        now = datetime.now(timezone.utc).isoformat()
+        payload = {
+            "host": "github.com",
+            "account_id": int(account_id),
+            "account_login": account_login,
+            "auth_method": auth_method,
+            "verified_at": now,
+            "updated_at": now,
+        }
+        try:
+            rows = self._request(
+                "/rest/v1/learning_github_connections?on_conflict=owner_id,host",
+                payload,
+                extra_headers={"Prefer": "resolution=merge-duplicates,return=representation"},
+            )
+            return rows[0] if isinstance(rows, list) and rows else payload
+        except CloudError as error:
+            if error.status == 404:
+                return None
+            raise
+
+    def delete_github_connection(self) -> None:
+        owner = self._owner or self.current_user()
+        params = urlencode({"owner_id": f"eq.{owner}", "host": "eq.github.com"})
+        try:
+            self._request(f"/rest/v1/learning_github_connections?{params}", method="DELETE")
+        except CloudError as error:
+            if error.status != 404:
+                raise
+
+    def list_project_repositories(self) -> list[dict]:
+        owner = self._owner or self.current_user()
+        params = urlencode({"select": "*", "owner_id": f"eq.{owner}"})
+        try:
+            rows = self._request(f"/rest/v1/learning_project_repositories?{params}")
+            return rows if isinstance(rows, list) else []
+        except CloudError as error:
+            if error.status == 404:
+                return []
+            raise
+
+    def connect_github_repository(self, *, project_id: str | None, repo: dict, normalized_key: str) -> dict:
+        from datetime import datetime, timezone
+        owner = self._owner or self.current_user()
+        now = datetime.now(timezone.utc).isoformat()
+        existing = self.list_records("projects", limit=100, offset=0)
+        target = None
+        if project_id:
+            target = next((p for p in existing if p["id"] == project_id), None)
+            if target is None:
+                raise CloudError("연결할 프로젝트를 찾을 수 없습니다.", 404)
+        else:
+            for item in existing:
+                if item.get("repository_key") == normalized_key:
+                    target = item
+                    break
+                remote = item.get("git_remote") or ""
+                if remote and normalized_key and normalized_key in remote.lower().removesuffix(".git"):
+                    target = item
+                    break
+
+        if target is None:
+            new_id = f"P-gh-{repo['id']}"
+            project_payload = {
+                "id": new_id,
+                "name": str(repo["name"]),
+                "repository_key": normalized_key,
+                "git_remote": str(repo["html_url"]),
+                "created_at": now,
+                "updated_at": now,
+            }
+            created = self._request(
+                "/rest/v1/learning_projects?on_conflict=owner_id,id",
+                project_payload,
+                extra_headers={"Prefer": "resolution=merge-duplicates,return=representation"},
+            )
+            target = created[0] if isinstance(created, list) and created else project_payload
+        else:
+            params = urlencode({"owner_id": f"eq.{owner}", "id": f"eq.{target['id']}"})
+            updated = self._request(
+                f"/rest/v1/learning_projects?{params}",
+                {"git_remote": str(repo["html_url"]), "repository_key": normalized_key, "updated_at": now},
+                method="PATCH",
+                extra_headers={"Prefer": "return=representation"},
+            )
+            if isinstance(updated, list) and updated:
+                target = updated[0]
+
+        repo_payload = {
+            "project_id": target["id"],
+            "host": "github.com",
+            "repository_id": str(repo["id"]),
+            "full_name": str(repo["full_name"]),
+            "html_url": str(repo["html_url"]),
+            "default_branch": str(repo.get("default_branch") or "main"),
+            "is_private": bool(repo.get("private")),
+            "connected_at": now,
+        }
+        try:
+            self._request(
+                "/rest/v1/learning_project_repositories?on_conflict=owner_id,project_id",
+                repo_payload,
+                extra_headers={"Prefer": "resolution=merge-duplicates,return=representation"},
+            )
+        except CloudError as error:
+            if error.status != 404:
+                raise
+        return {"project": target, "repository": repo_payload}
 
 
 def load_env_file(path) -> None:

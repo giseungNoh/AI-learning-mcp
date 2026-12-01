@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 from fastapi.testclient import TestClient
 
 from learning_mcp.cloud import CloudConnection, CloudError
+from learning_mcp.github import normalize_remote
 from learning_mcp.web.app import create_app
 
 
@@ -26,9 +27,11 @@ class WebTests(unittest.TestCase):
         self.repo = Mock()
         self.repo.count_records.side_effect = [2, 3, 1]
         self.repo.list_records.return_value = []
+        self.repo.get_github_connection.return_value = None
         self.factory = Mock(return_value=self.repo)
+        self.github = Mock()
         self.client = TestClient(create_app(CONNECTION, public_url="http://testserver", auth=self.auth,
-                                            repository_factory=self.factory))
+                                            repository_factory=self.factory, github=self.github))
 
     def login(self):
         return self.client.post('/api/auth/login', headers=HEADERS,
@@ -240,6 +243,60 @@ class WebTests(unittest.TestCase):
         self.assertEqual(res2.status_code, 200)
         self.assertEqual(res2.json()['email'], 'learner@example.com')
         self.assertFalse(self.auth.refresh.called)
+
+    def test_github_connection_repo_listing_linking_and_disconnect(self):
+        self.assertEqual(normalize_remote('git@github.com:Owner/Repo.git'), 'github.com/owner/repo')
+        self.assertEqual(normalize_remote('https://github.com/Owner/Repo/'), 'github.com/owner/repo')
+
+        self.login()
+        self.assertEqual(self.client.get('/api/github/repositories').status_code, 401)
+
+        self.github.get_user.return_value = {
+            'id': 42, 'login': 'octocat', 'name': 'Octo', 'html_url': 'https://github.com/octocat'
+        }
+        self.repo.upsert_github_connection.return_value = {'account_login': 'octocat'}
+        conn = self.client.post('/api/connections/github', headers=HEADERS, json={'token': 'ghp_secret_token_12345'})
+        self.assertEqual(conn.status_code, 200)
+        self.assertTrue(conn.json()['authenticated'])
+        self.assertEqual(conn.json()['account_login'], 'octocat')
+        self.assertNotIn('ghp_secret_token_12345', conn.text + conn.headers.get('set-cookie', ''))
+
+        self.github.list_repositories.return_value = {
+            'items': [{
+                'id': 99, 'name': 'AI-learning-mcp', 'full_name': 'octocat/AI-learning-mcp',
+                'html_url': 'https://github.com/octocat/AI-learning-mcp',
+                'default_branch': 'main', 'private': False,
+            }],
+            'page': 1, 'has_next': False,
+        }
+        repos = self.client.get('/api/github/repositories?page=1&q=learning')
+        self.assertEqual(repos.status_code, 200)
+        self.assertEqual(repos.json()['items'][0]['full_name'], 'octocat/AI-learning-mcp')
+        self.github.list_repositories.assert_called_once_with('ghp_secret_token_12345', page=1, query='learning')
+
+        bad_link = self.client.post('/api/projects/connect-github', headers=HEADERS, json={
+            'repository_id': 99, 'full_name': 'octocat/AI-learning-mcp',
+            'html_url': 'http://evil.example/octocat/AI-learning-mcp',
+        })
+        self.assertEqual(bad_link.status_code, 400)
+
+        self.repo.connect_github_repository.return_value = {
+            'project': {'id': 'P-gh-99', 'name': 'AI-learning-mcp'},
+            'repository': {'full_name': 'octocat/AI-learning-mcp'},
+        }
+        linked = self.client.post('/api/projects/connect-github', headers=HEADERS, json={
+            'repository_id': 99, 'full_name': 'octocat/AI-learning-mcp',
+            'html_url': 'https://github.com/octocat/AI-learning-mcp',
+            'default_branch': 'main', 'private': False,
+        })
+        self.assertEqual(linked.status_code, 200)
+        self.assertEqual(self.repo.connect_github_repository.call_args.kwargs['normalized_key'],
+                         'github.com/octocat/ai-learning-mcp')
+
+        disc = self.client.post('/api/connections/github/disconnect', headers=HEADERS, json={})
+        self.assertEqual(disc.status_code, 200)
+        self.assertFalse(disc.json()['authenticated'])
+        self.assertEqual(self.client.get('/api/github/repositories').status_code, 401)
 
 
 if __name__ == '__main__':
