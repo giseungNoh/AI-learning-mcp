@@ -1,23 +1,58 @@
 # Learning MCP
 
-## 중앙 저장 전환 진행 중
+AI(Codex, Gemini CLI)와 함께 개발할 때 남는 **기능 구현 흐름, 설계 결정, 디버깅 과정, Git 증거**를 자동으로 수집하고, 리뷰·학습 개념(CS/개발)·Obsidian 노트·웹 대시보드까지 연결하는 개발자 학습 시스템입니다.
 
-여러 컴퓨터에서 같은 기록을 사용하기 위한 Supabase 확장을 진행하고 있습니다.
-사용자별 RLS가 있는 Postgres 스키마, 원본 보존형 SQLite 이관 도구, 사용자 JWT 기반 조회 어댑터를 추가했습니다.
-기존 MCP와 Worker는 아직 SQLite를 사용하며 자동 중앙 전송·교재 학습 UI는 후속 구현입니다.
-이메일 로그인·프로젝트와 기록 조회 웹 화면을 추가했습니다. 실제 Supabase에 초기 테이블이 반영됐고 익명 접근이 차단되는 것을 확인했습니다.
+---
+
+## 빠른 시작 (새 맥북 한 줄 세팅)
 
 ```bash
-uv sync --extra web --extra test
-uv run --extra web learning-mcp-web --port 8765
+git clone https://github.com/giseungNoh/AI-learning-mcp.git && cd AI-learning-mcp && ./scripts/setup_mac.sh
 ```
 
-`http://127.0.0.1:8765`에서 프로젝트의 앱 사용자 계정으로 로그인합니다. 웹 실행기는 `.env`를 읽으며 초기 기록이 없으면 빈 상태를 보여줍니다. 인터넷 배포와 실제 사용자 로그인 검증은 아직 진행 전입니다.
+`scripts/setup_mac.sh` 한 번으로 아래가 모두 설정됩니다:
+1. Python `.venv` 생성 및 패키지 설치
+2. 로컬 SQLite DB(`data/learning.db`) 초기화
+3. **Gemini CLI** MCP 등록(`~/.gemini/settings.json`) 및 자동 추적 규칙(`~/.gemini/GEMINI.md`) 적용
+4. **Codex CLI** MCP 등록 (`codex`가 설치된 경우)
+5. **macOS 백그라운드 Worker** 상시 실행 등록(`~/Library/LaunchAgents/com.learning-mcp.worker.plist`) + iCloud Obsidian Vault 자동 감지
+6. **macOS 앱 런처**(`~/Applications/Learning MCP.app`) 빌드 및 설치
 
-비밀번호가 없는 기존 계정은 **Google로 계속하기**를 사용할 수 있습니다. Supabase의 Redirect URLs에 `http://127.0.0.1:8765/auth/callback`을 추가해야 합니다. 기존 Site URL은 유지합니다. PKCE 및 일회용 콜백 검증을 적용했으며, 실제 Google 로그인은 사용자가 진행합니다.
+이후 클라우드 자동 동기화를 쓰려면 **1회만** 로그인해 주세요:
+
+```bash
+.venv/bin/learning-mcp-cloud login --google
+```
+
+---
+
+## 일상 사용 흐름
+
+1. **평소처럼 개발**: Codex 또는 Gemini CLI에서 코드 변경 작업을 시작하면 MCP가 자동으로 `ensure_feature` → `record_decision` / `record_debug_attempt` → `complete_feature`를 호출합니다.
+   - 단순 질문, 읽기 전용 조사, 사소한 오타·포맷팅 수정에는 기능을 시작하지 않습니다.
+2. **백그라운드 리뷰 & Obsidian 저장**: 상시 실행 중인 Worker(`com.learning-mcp.worker`)가 완료된 기능의 리뷰 초안과 CS/개발 개념을 생성해 Obsidian Vault(`dev/wiki`)에 `.md`로 저장합니다.
+3. **클라우드 동기화 & 웹 대시보드**: 기록이 쌓일 때마다 백그라운드에서 Supabase로 자동 동기화되며, `~/Applications/Learning MCP.app`(`https://ai-learning-mcp.vercel.app`)에서 프로젝트·기록·기기·GitHub 커밋/PR을 확인할 수 있습니다.
+
+---
+
+## 자주 쓰는 CLI 명령
+
+| 목적 | 명령 |
+|---|---|
+| 한 줄 전체 세팅 (macOS) | `./scripts/setup_mac.sh` |
+| Google 클라우드 세션 로그인 | `.venv/bin/learning-mcp-cloud login --google` |
+| 수동 클라우드 동기화 + 기기 등록 | `.venv/bin/learning-mcp-cloud sync --source data/learning.db` |
+| Worker 상태 확인 | `.venv/bin/learning-mcp-cli status` |
+| macOS Worker 자동 실행 재설치 | `.venv/bin/learning-mcp-cli install-worker-autostart` |
+| macOS 앱 런처만 재빌드 | `./scripts/build_macos_launcher.sh https://ai-learning-mcp.vercel.app` |
+| 로컬 웹 대시보드 직접 실행 | `.venv/bin/python -m learning_mcp.web.app --port 8765` |
+| 단위 테스트 실행 | `.venv/bin/python -m unittest discover -s tests` |
 
 - [확장 및 학습 계획](plan.md)
 - [Supabase 설정·이관 절차](docs/SUPABASE_SETUP_KO.md)
+- [상세 사용법](docs/USAGE_KO.md)
+
+---
 
 ## v2 적용 현황
 
