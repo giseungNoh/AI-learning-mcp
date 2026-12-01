@@ -47,7 +47,7 @@ if [[ -n "${TARGET_URL}" ]]; then
   printf '%s\n' "${TARGET_URL}" > "${RESOURCES_DIR}/default_url.txt"
 fi
 
-cat > "${MACOS_DIR}/learning-mcp-launcher" << 'LAUNCHER'
+cat > "${RESOURCES_DIR}/launch.sh" << 'LAUNCHER'
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -87,8 +87,41 @@ else
 fi
 LAUNCHER
 
-/usr/bin/sed -i '' "s|__REPO_DIR__|${REPO_DIR}|g" "${MACOS_DIR}/learning-mcp-launcher"
+/usr/bin/sed -i '' "s|__REPO_DIR__|${REPO_DIR}|g" "${RESOURCES_DIR}/launch.sh"
+chmod +x "${RESOURCES_DIR}/launch.sh"
+
+TMP_C="$(mktemp /tmp/learning_mcp_launcher.XXXXXX.c)"
+cat > "${TMP_C}" << 'CSRC'
+#include <libgen.h>
+#include <limits.h>
+#include <mach-o/dyld.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+int main(void) {
+    char exe_path[PATH_MAX];
+    uint32_t size = sizeof(exe_path);
+    if (_NSGetExecutablePath(exe_path, &size) != 0) {
+        return 1;
+    }
+    char resolved[PATH_MAX];
+    if (!realpath(exe_path, resolved)) {
+        return 1;
+    }
+    char *macos_dir = dirname(resolved);
+    char script_path[PATH_MAX];
+    snprintf(script_path, sizeof(script_path), "%s/../Resources/launch.sh", macos_dir);
+    char *args[] = {"/bin/bash", script_path, NULL};
+    execv("/bin/bash", args);
+    return 1;
+}
+CSRC
+
+/usr/bin/clang -arch "$(uname -m)" -O2 -o "${MACOS_DIR}/learning-mcp-launcher" "${TMP_C}"
+rm -f "${TMP_C}"
 chmod +x "${MACOS_DIR}/learning-mcp-launcher"
+/usr/bin/codesign --force --deep --sign - "${APP_DIR}" >/dev/null 2>&1 || true
 
 echo "Built: ${APP_DIR}"
 if [[ -d "${HOME}/Applications" || -w "${HOME}" ]]; then
