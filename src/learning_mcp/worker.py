@@ -60,6 +60,7 @@ def run_once(service: LearningService) -> bool:
         jobs.fail(service.db, job["id"], str(exc))
     else:
         jobs.complete(service.db, job["id"])
+        service._trigger_cloud_sync()
     return True
 
 

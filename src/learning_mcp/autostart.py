@@ -20,7 +20,18 @@ def launch_agent_payload(
     uv_executable: str | None = None,
     log_dir: Path | None = None,
 ) -> dict[str, Any]:
-    uv = uv_executable or shutil.which("uv") or str(Path.home() / ".local/bin/uv")
+    venv_worker = PACKAGE_ROOT / ".venv/bin/learning-mcp-worker"
+    if uv_executable is None and shutil.which("uv") is None and venv_worker.is_file():
+        program_args = [str(venv_worker)]
+    else:
+        uv = uv_executable or shutil.which("uv") or str(Path.home() / ".local/bin/uv")
+        program_args = [
+            uv,
+            "run",
+            "--directory",
+            str(PACKAGE_ROOT),
+            "learning-mcp-worker",
+        ]
     logs = log_dir or Path.home() / "Library/Logs/LearningMCP"
     env = {
         "LEARNING_MCP_HOME": str(settings.home),
@@ -37,13 +48,7 @@ def launch_agent_payload(
         env["LEARNING_MCP_CODEX_SESSION_ROOT"] = str(settings.codex_session_root)
     return {
         "Label": LABEL,
-        "ProgramArguments": [
-            uv,
-            "run",
-            "--directory",
-            str(PACKAGE_ROOT),
-            "learning-mcp-worker",
-        ],
+        "ProgramArguments": program_args,
         "EnvironmentVariables": env,
         "RunAtLoad": True,
         "KeepAlive": True,
