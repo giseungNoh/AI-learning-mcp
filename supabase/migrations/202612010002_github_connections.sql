@@ -31,6 +31,10 @@ create table if not exists public.learning_project_repositories (
 alter table public.learning_github_connections enable row level security;
 alter table public.learning_project_repositories enable row level security;
 
+grant select, insert, update, delete on public.learning_github_connections to authenticated;
+grant select, insert, update, delete on public.learning_project_repositories to authenticated;
+grant select, insert, update on public.learning_projects to authenticated;
+
 create policy learning_github_connections_owner_all
     on public.learning_github_connections
     for all to authenticated

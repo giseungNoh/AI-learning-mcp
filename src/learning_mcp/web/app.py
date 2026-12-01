@@ -132,6 +132,12 @@ def create_app(connection: CloudConnection | None = None, *,
     @app.exception_handler(CloudError)
     async def cloud_error(request, error):
         status = error.status if error.status in (401, 403, 429) else 502
+        if error.code == "github_forbidden":
+            return JSONResponse({"detail": "GitHub 토큰 권한이 부족합니다. (403)"}, status_code=403)
+        if error.code == "github_unauthorized":
+            return JSONResponse({"detail": "GitHub 토큰이 유효하지 않거나 만료되었습니다. (401)"}, status_code=401)
+        if error.code == "supabase_forbidden":
+            return JSONResponse({"detail": "Supabase 테이블 접근 권한이 거부되었습니다. SQL 마이그레이션과 RLS 정책을 확인해 주세요. (403)"}, status_code=403)
         message = {401: "로그인이 만료되었습니다. 다시 로그인해 주세요.",
                    403: "접근 권한을 확인해 주세요.", 429: "요청이 많습니다. 잠시 후 다시 시도해 주세요."}.get(status,
                       "저장소에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.")

@@ -109,7 +109,8 @@ class SupabaseRepository:
             detail = {401: "Sign in again", 403: "Access denied; check user policies",
                       404: "Apply the Learning MCP schema migration first",
                       409: "Existing data conflicts with this import"}.get(code, "Request failed")
-            raise CloudError(f"Supabase HTTP {code}: {detail}", code) from None
+            err_code = "supabase_forbidden" if code == 403 else None
+            raise CloudError(f"Supabase HTTP {code}: {detail}", code, err_code) from None
         except (URLError, TimeoutError, OSError):
             raise CloudError("Supabase connection failed; no credentials were logged") from None
         except (ValueError, UnicodeError):
@@ -209,9 +210,10 @@ class SupabaseRepository:
 
     def upsert_github_connection(self, account_id: int, account_login: str, auth_method: str = "pat") -> dict | None:
         from datetime import datetime, timezone
-        self._owner or self.current_user()
+        owner = self._owner or self.current_user()
         now = datetime.now(timezone.utc).isoformat()
         payload = {
+            "owner_id": owner,
             "host": "github.com",
             "account_id": int(account_id),
             "account_login": account_login,
@@ -274,6 +276,7 @@ class SupabaseRepository:
         if target is None:
             new_id = f"P-gh-{repo['id']}"
             project_payload = {
+                "owner_id": owner,
                 "id": new_id,
                 "name": str(repo["name"]),
                 "repository_key": normalized_key,
@@ -299,6 +302,7 @@ class SupabaseRepository:
                 target = updated[0]
 
         repo_payload = {
+            "owner_id": owner,
             "project_id": target["id"],
             "host": "github.com",
             "repository_id": str(repo["id"]),
