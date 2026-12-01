@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light"><title>Learning MCP · 내 프로젝트로 배우기</title>
+  <link rel="icon" href="data:,"><link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7M5 9v12h5v-7h4v7h5V9"/></symbol>
+    <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="records" viewBox="0 0 24 24"><path d="M8 4h11v17H4V7h4zM8 4V2h8v4H8zm0 7h7m-7 4h7"/></symbol>
+    <symbol id="settings" viewBox="0 0 24 24"><path d="m9 3-1 3-3 1v3l-2 2 2 2v3l3 1 1 3h6l1-3 3-1v-3l2-2-2-2V7l-3-1-1-3z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 8a8 8 0 0 0-14-3L3 8m0-5v5h5M4 16a8 8 0 0 0 14 3l3-3m0 5v-5h-5"/></symbol>
+  </svg>
+  <a class="skip-link" href="#main">본문으로 이동</a>
+  <aside class="sidebar">
+    <a class="brand" href="/" aria-label="Learning MCP 홈">Learning <span>MCP</span></a>
+    <nav aria-label="주 메뉴">
+      {% for id, label, icon in [('dashboard','오늘의 학습','home'),('projects','프로젝트','code'),('records','개발 기록','records'),('settings','설정','settings')] %}
+      <button type="button" class="nav-item{% if id == 'dashboard' %} active{% endif %}" data-view="{{id}}"{% if id == 'dashboard' %} aria-current="page"{% endif %}>
+        <svg class="icon" aria-hidden="true"><use href="#{{icon}}"></use></svg>{{label}}
+      </button>
+      {% endfor %}
+    </nav>
+    <div class="sidebar-footer">중앙 저장소: <strong>Supabase</strong></div>
+  </aside>
+  <main id="main" tabindex="-1">
+    <header class="account-bar"><span id="account-email"></span><button id="logout" class="text-button" hidden>로그아웃</button></header>
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+    <section id="auth-view" aria-labelledby="auth-title">
+      <div class="auth-intro"><h1 id="auth-title">내 프로젝트로 배우기</h1><p class="subtitle">어느 컴퓨터에서든, 나의 학습을 이어가세요.</p></div>
+      <form id="auth-form" class="auth-form">
+        <button id="google-login" type="button" class="outline-button google-button">Google로 계속하기</button>
+        <div class="auth-divider"><span>또는 이메일로</span></div>
+        <div class="auth-tabs" role="group" aria-label="로그인 방식"><button type="button" id="login-tab" class="auth-tab selected" aria-pressed="true">로그인</button><button type="button" id="signup-tab" class="auth-tab" aria-pressed="false">계정 만들기</button></div>
+        <label for="email">이메일</label><input id="email" name="email" type="email" autocomplete="username" required maxlength="254" placeholder="you@example.com">
+        <label for="password">비밀번호</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256">
+        <p id="password-hint" class="hint" hidden>8자 이상의 비밀번호를 사용해 주세요.</p>
+        <button id="auth-submit" type="submit" class="primary-button">로그인</button>
+        <p class="hint auth-help">이 프로젝트에 등록한 앱 사용자 계정으로 로그인하세요.<br>Supabase 대시보드 계정과는 별개입니다.</p>
+      </form>
+    </section>
+
+    <div id="workspace" hidden>
+      <header class="page-heading"><h1 id="page-title">오늘의 학습</h1><p id="page-subtitle" class="subtitle">내 프로젝트에서 배우고, 직접 설명하고, 다시 적용하세요.</p></header>
+      <section id="metrics" class="metrics" aria-label="기록 요약">
+        <div><span>프로젝트</span><strong id="project-count">—</strong></div>
+        <div><span>기능 기록</span><strong id="feature-count">—</strong></div>
+        <div><span>검증된 리뷰</span><strong id="review-count">—</strong></div>
+      </section>
+
+      <section id="project-section" class="content-section" aria-labelledby="projects-title">
+        <div class="section-heading"><h2 id="projects-title">연결된 프로젝트</h2><button id="refresh" class="outline-button"><svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg>새로고침</button></div>
+        <p id="connection-status" class="connection-status"><span class="status-dot"></span><span>저장소 확인 중</span></p>
+        <div class="table-wrap"><table><thead><tr><th scope="col">프로젝트</th><th scope="col">저장소</th><th scope="col">최근 기록</th></tr></thead><tbody id="project-rows"></tbody></table>
+          <div id="project-empty" class="empty-state" hidden><h3>아직 연결된 프로젝트가 없습니다.</h3><p>프로젝트의 개발 기록을 가져오면 이곳에 표시됩니다.</p></div>
+        </div>
+        <div id="project-pager" class="pager" hidden><button id="projects-prev" class="outline-button">이전</button><span id="project-page"></span><button id="projects-next" class="outline-button">다음</button></div>
+      </section>
+
+      <section id="record-section" class="content-section record-section" aria-labelledby="records-title">
+        <div class="section-heading"><h2 id="records-title">최근 개발 기록</h2><label class="visually-hidden" for="record-kind">기록 종류</label><select id="record-kind"><option value="features">기능 기록</option><option value="decisions">설계 결정</option><option value="debug_attempts">오류 해결</option><option value="reviews">기능 리뷰</option><option value="daily_reviews">일간 리뷰</option><option value="concepts">학습 개념</option></select></div>
+        <div id="project-filter" class="filter-info" hidden><span id="filter-label"></span><button id="clear-project" class="text-button">필터 해제</button></div>
+        <div id="record-rows" class="record-list"></div><p id="record-empty" class="empty-records" hidden>아직 기록이 없습니다.</p>
+        <div id="record-pager" class="pager" hidden><button id="records-prev" class="outline-button">이전</button><span id="record-page"></span><button id="records-next" class="outline-button">다음</button></div>
+      </section>
+
+      <section id="settings-section" class="content-section" hidden><h2>연결 설정</h2><dl id="settings-list" class="settings-list"></dl><p class="hint">기존 서비스의 인증 설정은 변경하지 않습니다.</p></section>
+    </div>
+  </main>
+  <dialog id="detail-dialog" aria-labelledby="detail-title"><div class="dialog-header"><h2 id="detail-title">기록 상세</h2><button id="close-detail" class="outline-button">닫기</button></div><dl id="detail-content" class="detail-content"></dl></dialog>
+</body>
+</html>

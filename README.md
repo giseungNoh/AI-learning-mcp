@@ -1,5 +1,24 @@
 # Learning MCP
 
+## 중앙 저장 전환 진행 중
+
+여러 컴퓨터에서 같은 기록을 사용하기 위한 Supabase 확장을 진행하고 있습니다.
+사용자별 RLS가 있는 Postgres 스키마, 원본 보존형 SQLite 이관 도구, 사용자 JWT 기반 조회 어댑터를 추가했습니다.
+기존 MCP와 Worker는 아직 SQLite를 사용하며 자동 중앙 전송·교재 학습 UI는 후속 구현입니다.
+이메일 로그인·프로젝트와 기록 조회 웹 화면을 추가했습니다. 실제 Supabase에 초기 테이블이 반영됐고 익명 접근이 차단되는 것을 확인했습니다.
+
+```bash
+uv sync --extra web --extra test
+uv run --extra web learning-mcp-web --port 8765
+```
+
+`http://127.0.0.1:8765`에서 프로젝트의 앱 사용자 계정으로 로그인합니다. 웹 실행기는 `.env`를 읽으며 초기 기록이 없으면 빈 상태를 보여줍니다. 인터넷 배포와 실제 사용자 로그인 검증은 아직 진행 전입니다.
+
+비밀번호가 없는 기존 계정은 **Google로 계속하기**를 사용할 수 있습니다. Supabase의 Redirect URLs에 `http://127.0.0.1:8765/auth/callback`을 추가해야 합니다. 기존 Site URL은 유지합니다. PKCE 및 일회용 콜백 검증을 적용했으며, 실제 Google 로그인은 사용자가 진행합니다.
+
+- [확장 및 학습 계획](plan.md)
+- [Supabase 설정·이관 절차](docs/SUPABASE_SETUP_KO.md)
+
 ## v2 적용 현황
 
 프로젝트 식별자는 Git 원격 주소(없으면 최초 커밋)를 기준으로 유지하고, 로컬 경로는 별칭으로 기록합니다. 기능 시작과 종료 시 Git 증거를 SQLite에 저장합니다. 종료 후에는 `git:feature-diff`, `git:commits`, `git:working-final`, `git:staged-final`, `git:untracked-final` 등의 ref로 당시 내용을 조회할 수 있습니다. 종료된 기능의 `diff:working`과 `diff:staged`는 현재 작업 트리를 읽지 않습니다.

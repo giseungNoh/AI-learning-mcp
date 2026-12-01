@@ -1,0 +1,256 @@
+"""User-scoped Supabase migration and read access; never uses an admin key."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from uuid import UUID
+
+
+TABLES = (
+    "projects", "features", "decisions", "debug_attempts", "reviews", "concepts",
+    "concept_occurrences", "daily_reviews", "pending_questions", "evidence", "events",
+)
+
+
+class CloudError(RuntimeError):
+    """A sanitized error safe to display without HTTP bodies or credentials."""
+
+    def __init__(self, message: str, status: int | None = None, code: str | None = None):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+@dataclass(frozen=True)
+class CloudConnection:
+    url: str
+    publishable_key: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        parsed = urlsplit(self.url)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username
+                or parsed.password or parsed.query or parsed.fragment
+                or parsed.path not in ("", "/")):
+            raise ValueError("Supabase URL must be an HTTPS origin without credentials")
+        if not self.publishable_key.startswith("sb_publishable_"):
+            raise ValueError("Use a Supabase publishable key, never a secret/service-role key")
+
+    @classmethod
+    def from_env(cls) -> "CloudConnection":
+        names = ("LEARNING_MCP_SUPABASE_URL", "LEARNING_MCP_SUPABASE_PUBLISHABLE_KEY")
+        missing = [name for name in names if not os.getenv(name)]
+        if missing:
+            raise ValueError("Missing settings: " + ", ".join(missing))
+        return cls(*(os.environ[name] for name in names))
+
+
+@dataclass(frozen=True)
+class CloudSettings(CloudConnection):
+    access_token: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if not self.access_token.strip() or any(c.isspace() for c in self.access_token):
+            raise ValueError("A signed-in user's access token is required")
+
+    @classmethod
+    def from_env(cls) -> "CloudSettings":
+        required = ("LEARNING_MCP_SUPABASE_URL", "LEARNING_MCP_SUPABASE_PUBLISHABLE_KEY",
+                    "LEARNING_MCP_SUPABASE_ACCESS_TOKEN")
+        missing = [key for key in required if not os.getenv(key)]
+        if missing:
+            raise ValueError("Missing settings: " + ", ".join(missing))
+        return cls(*(os.environ[key] for key in required))
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    # Do not forward Authorization/apikey headers to another origin.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class SupabaseRepository:
+    """All reads/writes use the user's JWT and are subject to database RLS."""
+
+    def __init__(self, settings: CloudSettings):
+        self.settings = settings
+        self._owner: str | None = None
+        self._http = build_opener(_NoRedirect())
+
+    def _request(self, path: str, data: Any = None) -> Any:
+        request = Request(
+            self.settings.url.rstrip("/") + path,
+            data=None if data is None else json.dumps(data, ensure_ascii=False).encode(),
+            headers={"apikey": self.settings.publishable_key,
+                     "Authorization": "Bearer " + self.settings.access_token,
+                     "Content-Type": "application/json", "Accept": "application/json"},
+            method="GET" if data is None else "POST",
+        )
+        try:
+            with self._http.open(request, timeout=30) as response:
+                return json.load(response)
+        except HTTPError as error:
+            code = error.code
+            error.close()
+            detail = {401: "Sign in again", 403: "Access denied; check user policies",
+                      404: "Apply the Learning MCP schema migration first",
+                      409: "Existing data conflicts with this import"}.get(code, "Request failed")
+            raise CloudError(f"Supabase HTTP {code}: {detail}", code) from None
+        except (URLError, TimeoutError, OSError):
+            raise CloudError("Supabase connection failed; no credentials were logged") from None
+        except (ValueError, UnicodeError):
+            raise CloudError("Supabase returned an invalid response") from None
+
+    def current_user(self) -> str:
+        # Verify with Auth; decoding a JWT locally is not identity verification.
+        result = self._request("/auth/v1/user")
+        try:
+            self._owner = str(UUID(result["id"]))
+        except (KeyError, TypeError, ValueError):
+            raise CloudError("Supabase did not return a valid signed-in user") from None
+        return self._owner
+
+    def list_records(self, table: str, *, limit: int = 50, offset: int = 0,
+                     project_id: str | None = None, recent: bool = False) -> list[dict]:
+        if table not in TABLES:
+            raise ValueError("Unsupported record type")
+        if not 1 <= limit <= 100 or offset < 0:
+            raise ValueError("Invalid page bounds")
+        owner = self._owner or self.current_user()
+        params = {"select": "*", "owner_id": f"eq.{owner}",
+                  "order": "id.asc", "limit": limit, "offset": offset}
+        if recent:
+            date_field = {"features": "started_at", "projects": "updated_at",
+                          "concepts": "last_seen_at"}.get(table, "created_at")
+            params["order"] = f"{date_field}.desc,id.asc"
+        if project_id is not None:
+            if table not in ("features", "daily_reviews", "events", "pending_questions", "concept_occurrences"):
+                raise ValueError("This record type has no project filter")
+            params["project_id"] = "eq." + project_id
+        query = urlencode(params)
+        result = self._request(f"/rest/v1/learning_{table}?{query}")
+        if not isinstance(result, list) or any(not isinstance(row, dict) for row in result):
+            raise CloudError("Supabase returned invalid records")
+        return result
+
+    def get_record(self, table: str, record_id: str) -> dict | None:
+        if table not in TABLES or not record_id or len(record_id) > 200:
+            raise ValueError("Invalid record reference")
+        owner = self._owner or self.current_user()
+        params = urlencode({"select": "*", "owner_id": "eq." + owner,
+                            "id": "eq." + record_id, "limit": 1})
+        rows = self._request(f"/rest/v1/learning_{table}?{params}")
+        if not isinstance(rows, list):
+            raise CloudError("Supabase returned invalid records")
+        return rows[0] if rows else None
+
+    def count_records(self, table: str, *, verified: bool = False) -> int:
+        if table not in TABLES or (verified and table != "reviews"):
+            raise ValueError("Invalid count query")
+        owner = self._owner or self.current_user()
+        params = {"select": "id", "owner_id": "eq." + owner, "limit": 0}
+        if verified:
+            params["verified"] = "eq.1"
+        request = Request(self.settings.url.rstrip("/") + f"/rest/v1/learning_{table}?" + urlencode(params),
+                          headers={"apikey": self.settings.publishable_key,
+                                   "Authorization": "Bearer " + self.settings.access_token,
+                                   "Prefer": "count=exact"})
+        try:
+            with self._http.open(request, timeout=20) as response:
+                return int(response.headers["Content-Range"].rsplit("/", 1)[1])
+        except HTTPError as error:
+            status = error.code
+            error.close()
+            raise CloudError("기록 개수를 조회할 수 없습니다.", status) from None
+        except (URLError, OSError, ValueError, TypeError, KeyError):
+            raise CloudError("기록 개수를 조회할 수 없습니다.") from None
+
+    def import_snapshot(self, tables: dict[str, list[dict]]) -> dict:
+        if set(tables) - set(TABLES):
+            raise ValueError("Unsupported import table")
+        if any(not isinstance(rows, list) or any(not isinstance(row, dict) or "owner_id" in row
+               for row in rows) for rows in tables.values()):
+            raise ValueError("Invalid import rows")
+        self.current_user()
+        # One RPC means all tables commit or roll back together; never upsert over live data.
+        result = self._request("/rest/v1/rpc/learning_import_snapshot", {"p_tables": tables})
+        expected = {table: len(rows) for table, rows in tables.items()}
+        if result != expected:
+            raise CloudError("Import counts differ; check cloud state before retrying")
+        return result
+
+
+def load_env_file(path) -> None:
+    """Read explicit dotenv settings without shell evaluation or overriding the process."""
+    from pathlib import Path
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, separator, value = line.partition("=")
+        name = name.strip()
+        if not separator or not name.startswith("LEARNING_MCP_") or not name.replace("_", "").isalnum():
+            raise ValueError("Invalid Learning MCP environment file")
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        os.environ.setdefault(name, value)
+
+
+class SupabaseAuth:
+    """Password auth against the existing project's settings, without administrative access."""
+
+    def __init__(self, connection: CloudConnection):
+        self.connection = connection
+        self._http = build_opener(_NoRedirect())
+
+    def request(self, path: str, body: Any = None, token: str | None = None) -> Any:
+        headers = {"apikey": self.connection.publishable_key, "Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        request = Request(self.connection.url.rstrip("/") + "/auth/v1" + path,
+                          data=None if body is None else json.dumps(body).encode(), headers=headers,
+                          method="GET" if body is None else "POST")
+        try:
+            with self._http.open(request, timeout=20) as response:
+                return json.load(response)
+        except HTTPError as error:
+            status = error.code
+            # Preserve only known diagnostic codes, never provider messages or submitted data.
+            known_codes = {"email_address_not_authorized", "over_email_send_rate_limit",
+                           "over_request_rate_limit", "email_not_confirmed", "signup_disabled",
+                           "email_provider_disabled", "email_address_invalid", "weak_password",
+                           "invalid_credentials", "user_banned", "captcha_failed", "captcha_required"}
+            code = None
+            try:
+                payload = json.loads(error.read(4096))
+                candidate = payload.get("error_code") or payload.get("code")
+                if candidate in known_codes:
+                    code = candidate
+            except (ValueError, TypeError, AttributeError, OSError):
+                pass
+            error.close()
+            raise CloudError("Supabase 인증 요청에 실패했습니다.", status, code) from None
+        except (URLError, OSError, ValueError):
+            raise CloudError("Supabase에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.") from None
+
+    def sign_in(self, email: str, password: str) -> dict:
+        return self.request("/token?grant_type=password", {"email": email, "password": password})
+
+    def sign_up(self, email: str, password: str) -> dict:
+        return self.request("/signup", {"email": email, "password": password})
+
+    def refresh(self, refresh_token: str) -> dict:
+        return self.request("/token?grant_type=refresh_token", {"refresh_token": refresh_token})
+
+    def exchange_code(self, code: str, verifier: str) -> dict:
+        return self.request("/token?grant_type=pkce", {"auth_code": code, "code_verifier": verifier})
+
+    def user(self, access_token: str) -> dict:
+        return self.request("/user", token=access_token)

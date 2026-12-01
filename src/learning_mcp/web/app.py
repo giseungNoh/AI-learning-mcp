@@ -1,0 +1,438 @@
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import secrets
+import threading
+import time
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlencode, urlsplit
+from uuid import UUID
+
+from cryptography.fernet import Fernet, InvalidToken
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from ..cloud import CloudConnection, CloudError, CloudSettings, SupabaseAuth, SupabaseRepository, TABLES, load_env_file
+
+
+ROOT = Path(__file__).parent
+COOKIE = "learning_session"
+OAUTH_COOKIE = "learning_oauth"
+RECORD_TYPES = ("features", "decisions", "debug_attempts", "reviews", "daily_reviews", "concepts")
+
+
+class Credentials(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=256)
+
+
+@dataclass
+class Session:
+    token: str = field(repr=False)
+    refresh: str = field(repr=False)
+    user_id: str
+    email: str
+    expires: float
+    lifetime: float
+    jti: str = ""
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+
+def _derive_fernet(secret: str | None) -> Fernet:
+    if secret and secret.strip():
+        digest = hashlib.sha256(secret.strip().encode("utf-8")).digest()
+        return Fernet(base64.urlsafe_b64encode(digest))
+    return Fernet(Fernet.generate_key())
+
+
+def create_app(connection: CloudConnection | None = None, *,
+               public_url: str = "http://127.0.0.1:8765", auth=None, repository_factory=None,
+               session_secret: str | None = None, allowed_hosts: list[str] | None = None) -> FastAPI:
+    connection = connection or CloudConnection.from_env()
+    origin = urlsplit(public_url)
+    if (origin.scheme not in ("http", "https") or not origin.hostname or origin.username
+            or origin.password or origin.query or origin.fragment or origin.path not in ("", "/")):
+        raise ValueError("Public URL must be an HTTP(S) origin")
+    if origin.scheme == "http" and origin.hostname not in ("127.0.0.1", "localhost", "testserver"):
+        raise ValueError("Remote deployment requires HTTPS")
+    public_url = public_url.rstrip("/")
+    app = FastAPI(title="Learning MCP", docs_url=None, redoc_url=None, openapi_url=None)
+    hosts = list(dict.fromkeys(allowed_hosts or [origin.hostname]))
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
+    app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+    templates = Jinja2Templates(directory=ROOT / "templates")
+    auth = auth or SupabaseAuth(connection)
+    factory = repository_factory or SupabaseRepository
+    fernet = _derive_fernet(session_secret if session_secret is not None else os.getenv("LEARNING_MCP_WEB_SECRET"))
+    revoked_sessions: dict[str, float] = {}
+    used_oauth: dict[str, float] = {}
+    sessions_lock = threading.Lock()
+    attempts: dict[str, deque] = defaultdict(deque)
+    attempts_lock = threading.Lock()
+
+    @app.middleware("http")
+    async def boundaries(request: Request, call_next):
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            if request.headers.get("origin") != public_url or request.headers.get("x-learning-request") != "1":
+                return JSONResponse({"detail": "허용되지 않은 요청입니다."}, status_code=403)
+            try:
+                length = int(request.headers.get("content-length", "0"))
+            except ValueError:
+                length = 65537
+            if length > 65536:
+                return JSONResponse({"detail": "요청이 너무 큽니다."}, status_code=413)
+        response = await call_next(request)
+        refreshed = getattr(request.state, "refreshed_session", None)
+        if refreshed is not None:
+            response.set_cookie(
+                COOKIE,
+                encode_session(refreshed),
+                httponly=True,
+                secure=origin.scheme == "https",
+                samesite="strict",
+                max_age=max(1, int(refreshed.lifetime - time.time())),
+                path="/",
+            )
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+            "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        return response
+
+    @app.exception_handler(CloudError)
+    async def cloud_error(request, error):
+        status = error.status if error.status in (401, 403, 429) else 502
+        message = {401: "로그인이 만료되었습니다. 다시 로그인해 주세요.",
+                   403: "접근 권한을 확인해 주세요.", 429: "요청이 많습니다. 잠시 후 다시 시도해 주세요."}.get(status,
+                      "저장소에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.")
+        return JSONResponse({"detail": message}, status_code=status)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_input(request, error):
+        # FastAPI's default validation body can echo a submitted password.
+        return JSONResponse({"detail": "입력 형식과 길이를 확인해 주세요."}, status_code=422)
+
+    def prune_revoked(table: dict[str, float]):
+        now = time.time()
+        for key in [k for k, until in table.items() if until < now]:
+            table.pop(key, None)
+
+    def encode_session(session: Session) -> str:
+        payload = json.dumps(
+            {
+                "t": session.token,
+                "r": session.refresh,
+                "u": session.user_id,
+                "e": session.email,
+                "x": session.expires,
+                "l": session.lifetime,
+                "j": session.jti,
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return fernet.encrypt(payload).decode("ascii")
+
+    def decode_session(raw: str) -> Session | None:
+        if not raw or len(raw) > 8192:
+            return None
+        try:
+            data = json.loads(fernet.decrypt(raw.encode("ascii"), ttl=86400))
+            jti = str(data["j"])
+            lifetime = float(data["l"])
+            if lifetime < time.time():
+                return None
+            with sessions_lock:
+                prune_revoked(revoked_sessions)
+                if jti in revoked_sessions:
+                    return None
+            return Session(
+                token=str(data["t"]),
+                refresh=str(data["r"]),
+                user_id=str(data["u"]),
+                email=str(data["e"]),
+                expires=float(data["x"]),
+                lifetime=lifetime,
+                jti=jti,
+            )
+        except (InvalidToken, KeyError, TypeError, ValueError, UnicodeDecodeError):
+            return None
+
+    def encode_oauth(verifier: str, until: float) -> str:
+        payload = json.dumps(
+            {"v": verifier, "u": until, "j": secrets.token_urlsafe(16)},
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return fernet.encrypt(payload).decode("ascii")
+
+    def decode_oauth(raw: str) -> tuple[str, float, str] | None:
+        if not raw or len(raw) > 4096:
+            return None
+        try:
+            data = json.loads(fernet.decrypt(raw.encode("ascii"), ttl=600))
+            verifier = str(data["v"])
+            until = float(data["u"])
+            jti = str(data["j"])
+            if until < time.time():
+                return None
+            with sessions_lock:
+                prune_revoked(used_oauth)
+                if jti in used_oauth:
+                    return None
+            return verifier, until, jti
+        except (InvalidToken, KeyError, TypeError, ValueError, UnicodeDecodeError):
+            return None
+
+    def revoke_cookie(raw: str | None):
+        session = decode_session(raw or "")
+        if session and session.jti:
+            with sessions_lock:
+                prune_revoked(revoked_sessions)
+                if len(revoked_sessions) >= 2000:
+                    revoked_sessions.clear()
+                revoked_sessions[session.jti] = session.lifetime
+
+    def set_session(data: dict, previous: str | None = None):
+        token = data.get("access_token")
+        refresh = data.get("refresh_token")
+        if not isinstance(token, str) or not token or not isinstance(refresh, str) or not refresh:
+            raise CloudError("인증 세션을 확인할 수 없습니다.")
+        # Trust the verified Auth endpoint, not a decoded/unsigned token payload.
+        user = auth.user(token)
+        try:
+            user_id = str(UUID(user["id"]))
+            ttl = max(1, min(int(data.get("expires_in", 3600)), 86400))
+        except (KeyError, TypeError, ValueError):
+            raise CloudError("인증 사용자를 확인할 수 없습니다.") from None
+        if previous:
+            revoke_cookie(previous)
+        now = time.time()
+        session = Session(token, refresh, user_id, str(user.get("email", "")), now + ttl, now + 86400, secrets.token_urlsafe(16))
+        return encode_session(session), session
+
+    def active_session(request: Request) -> Session:
+        raw = request.cookies.get(COOKIE, "")
+        session = decode_session(raw)
+        if not session:
+            raise HTTPException(401, "로그인이 필요합니다.")
+        if session.expires <= time.time() + 30:
+            try:
+                data = auth.refresh(session.refresh)
+                user = auth.user(data["access_token"])
+                if user["id"] != session.user_id:
+                    raise CloudError("세션 사용자가 일치하지 않습니다.", 401)
+                session.token = data["access_token"]
+                session.refresh = data["refresh_token"]
+                session.expires = time.time() + max(1, min(int(data.get("expires_in", 3600)), 86400))
+                request.state.refreshed_session = session
+            except (CloudError, KeyError, ValueError, TypeError):
+                revoke_cookie(raw)
+                raise HTTPException(401, "다시 로그인해 주세요.") from None
+        return session
+
+    def repository(request: Request):
+        session = active_session(request)
+        repo = factory(CloudSettings(connection.url, connection.publishable_key, session.token))
+        repo._owner = session.user_id
+        return repo
+
+    def rate_limit(request: Request, email: str):
+        now = time.monotonic()
+        client = request.client.host if request.client else "unknown"
+        # Never log/store submitted email or passwords in rate-limit state.
+        keys = ("ip:" + client, "email:" + hashlib.sha256(email.strip().lower().encode()).hexdigest())
+        with attempts_lock:
+            for key in list(attempts):
+                while attempts[key] and attempts[key][0] < now - 300:
+                    attempts[key].popleft()
+                if not attempts[key]:
+                    del attempts[key]
+            for key in keys:
+                if len(attempts[key]) >= 10:
+                    raise HTTPException(429, "요청이 많습니다. 5분 뒤 다시 시도해 주세요.")
+            for key in keys:
+                attempts[key].append(now)
+
+    def cookie_response(key, session, *, redirect: bool = False):
+        result = RedirectResponse("/", status_code=303) if redirect else JSONResponse({"authenticated": True, "email": session.email})
+        result.set_cookie(COOKIE, key, httponly=True, secure=origin.scheme == "https", samesite="strict",
+                          max_age=86400, path="/")
+        return result
+
+    @app.get("/")
+    def index(request: Request):
+        return templates.TemplateResponse(request=request, name="index.html", context={})
+
+    @app.get("/api/session")
+    def session_info(request: Request):
+        if not request.cookies.get(COOKIE):
+            return {"authenticated": False}
+        session = active_session(request)
+        return {"authenticated": True, "email": session.email}
+
+    @app.post("/api/auth/google")
+    def google_start(request: Request):
+        rate_limit(request, "oauth:google")
+        if not auth.request("/settings").get("external", {}).get("google"):
+            raise HTTPException(400, "프로젝트에서 Google 로그인이 활성화되어 있지 않습니다.")
+        verifier = secrets.token_urlsafe(64)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        oauth_token = encode_oauth(verifier, time.time() + 600)
+        params = urlencode({"provider": "google", "redirect_to": public_url + "/auth/callback",
+                            "code_challenge": challenge, "code_challenge_method": "s256",
+                            "prompt": "select_account"})
+        result = JSONResponse({"url": connection.url.rstrip("/") + "/auth/v1/authorize?" + params})
+        # Lax allows the top-level callback from the provider; the session cookie stays Strict.
+        result.set_cookie(OAUTH_COOKIE, oauth_token, httponly=True, secure=origin.scheme == "https",
+                          samesite="lax", max_age=600, path="/auth")
+        return result
+
+    @app.get("/auth/callback")
+    def google_callback(request: Request):
+        flow = decode_oauth(request.cookies.get(OAUTH_COOKIE, ""))
+        if flow:
+            with sessions_lock:
+                prune_revoked(used_oauth)
+                if len(used_oauth) >= 2000:
+                    used_oauth.clear()
+                used_oauth[flow[2]] = flow[1]
+        code = request.query_params.get("code", "")
+        if not flow or flow[1] < time.time() or not code or len(code) > 2048 or request.query_params.get("error"):
+            response = RedirectResponse("/?auth_error=oauth_incomplete", status_code=303)
+        else:
+            try:
+                data = auth.exchange_code(code, flow[0])
+                key, session = set_session(data, request.cookies.get(COOKIE))
+                response = cookie_response(key, session, redirect=True)
+            except (CloudError, KeyError, TypeError, ValueError):
+                # Never reflect provider error descriptions or authorization codes into HTML.
+                response = RedirectResponse("/?auth_error=oauth_failed", status_code=303)
+        response.delete_cookie(OAUTH_COOKIE, path="/auth", secure=origin.scheme == "https",
+                               httponly=True, samesite="lax")
+        return response
+
+    @app.post("/api/auth/login")
+    def login(request: Request, credentials: Credentials):
+        rate_limit(request, credentials.email)
+        if "@" not in credentials.email:
+            raise HTTPException(400, "이메일 주소를 확인해 주세요.")
+        try:
+            data = auth.sign_in(credentials.email.strip(), credentials.password)
+        except CloudError as error:
+            if error.code == "invalid_credentials":
+                raise HTTPException(401, "이메일과 비밀번호 조합이 일치하지 않습니다. 기존 계정의 재가입은 비밀번호 재설정이 아닙니다. 소셜 로그인으로 만든 계정인지도 확인해 주세요. [invalid_credentials]") from None
+            if error.code == "email_not_confirmed":
+                raise HTTPException(401, "이메일 인증이 아직 완료되지 않았습니다. 메일이 오지 않으면 프로젝트의 Auth 발송 로그를 확인해 주세요. [email_not_confirmed]") from None
+            if error.code in ("captcha_failed", "captcha_required"):
+                raise HTTPException(400, "프로젝트에서 CAPTCHA 인증을 요구합니다. 현재 로그인 화면에 CAPTCHA 연동이 필요합니다.") from None
+            if error.code == "user_banned":
+                raise HTTPException(403, "이 계정의 로그인이 제한되어 있습니다. 프로젝트 관리자에게 확인해 주세요.") from None
+            if error.status in (400, 401, 422):
+                raise HTTPException(401, "이메일·비밀번호 또는 이메일 인증 여부를 확인해 주세요.") from None
+            raise
+        key, session = set_session(data, request.cookies.get(COOKIE))
+        return cookie_response(key, session)
+
+    @app.post("/api/auth/signup")
+    def signup(request: Request, credentials: Credentials):
+        rate_limit(request, credentials.email)
+        if "@" not in credentials.email or len(credentials.password) < 8:
+            raise HTTPException(400, "이메일과 8자 이상의 비밀번호를 입력해 주세요.")
+        try:
+            data = auth.sign_up(credentials.email.strip(), credentials.password)
+        except CloudError as error:
+            diagnostics = {
+                "email_address_not_authorized": (400, "기본 메일 발송기는 프로젝트 조직 구성원의 이메일에만 보낼 수 있습니다. 해당 이메일을 사용하거나 Custom SMTP를 설정해 주세요."),
+                "over_email_send_rate_limit": (429, "프로젝트의 인증 메일 발송 한도를 초과했습니다. 반복 가입하지 말고 Auth 로그에서 재시도 시점을 확인해 주세요."),
+                "over_request_rate_limit": (429, "인증 요청 한도에 도달했습니다. 잠시 기다린 뒤 다시 시도해 주세요."),
+                "signup_disabled": (400, "이 프로젝트는 신규 가입이 꺼져 있습니다. 기존 앱 계정으로 로그인하거나 관리자가 사용자를 등록해야 합니다."),
+                "email_provider_disabled": (400, "이 프로젝트에서 이메일 로그인이 비활성화되어 있습니다."),
+                "email_address_invalid": (400, "이메일 주소 형식을 확인해 주세요."),
+                "weak_password": (400, "프로젝트의 비밀번호 보안 조건을 만족하지 않습니다. 더 강한 비밀번호를 사용해 주세요."),
+            }
+            if error.code in diagnostics:
+                status, message = diagnostics[error.code]
+                raise HTTPException(status, f"{message} [{error.code}]") from None
+            if error.status in (400, 401, 422):
+                raise HTTPException(400, "계정을 만들 수 없습니다. 입력값과 프로젝트 가입 설정을 확인해 주세요.") from None
+            raise
+        if data.get("access_token"):
+            key, session = set_session(data, request.cookies.get(COOKIE))
+            return cookie_response(key, session)
+        return {"authenticated": False, "message": "이메일 인증이 필요할 수 있습니다. 받은 메일을 확인한 뒤 로그인해 주세요."}
+
+    @app.post("/api/auth/logout")
+    def logout(request: Request):
+        revoke_cookie(request.cookies.get(COOKIE))
+        response = JSONResponse({"authenticated": False})
+        response.delete_cookie(COOKIE, path="/", secure=origin.scheme == "https", httponly=True, samesite="strict")
+        return response
+
+    @app.get("/api/overview")
+    def overview(request: Request):
+        repo = repository(request)
+        return {"projects": repo.count_records("projects"), "features": repo.count_records("features"),
+                "verified_reviews": repo.count_records("reviews", verified=True)}
+
+    @app.get("/api/projects")
+    def projects(request: Request, offset: int = 0):
+        if offset < 0:
+            raise HTTPException(400, "잘못된 페이지입니다.")
+        return {"items": repository(request).list_records("projects", limit=20, offset=offset, recent=True)}
+
+    @app.get("/api/records")
+    def records(request: Request, kind: str = "features", offset: int = 0, project_id: str | None = None):
+        if kind not in RECORD_TYPES or offset < 0:
+            raise HTTPException(400, "잘못된 기록 종류 또는 페이지입니다.")
+        if project_id and (kind != "features" or len(project_id) > 200):
+            raise HTTPException(400, "프로젝트 필터는 기능 기록에서 사용해 주세요.")
+        return {"kind": kind, "items": repository(request).list_records(
+            kind, limit=20, offset=offset, project_id=project_id, recent=True)}
+
+    @app.get("/api/records/{kind}/{record_id}")
+    def detail(request: Request, kind: str, record_id: str):
+        if kind not in RECORD_TYPES or len(record_id) > 200:
+            raise HTTPException(404, "기록을 찾을 수 없습니다.")
+        record = repository(request).get_record(kind, record_id)
+        if record is None:
+            raise HTTPException(404, "기록을 찾을 수 없습니다.")
+        return {"kind": kind, "record": record}
+
+    @app.get("/api/settings")
+    def settings(request: Request):
+        active_session(request)
+        return {"storage": "Supabase", "project_host": urlsplit(connection.url).hostname,
+                "github": "아직 연결하지 않음", "obsidian": "기기 연결 기능 준비 중",
+                "recording": "기존 MCP 기록의 자동 중앙 전송 준비 중"}
+
+    return app
+
+
+def main():
+    import uvicorn
+    parser = argparse.ArgumentParser(description="Learning MCP cloud dashboard")
+    parser.add_argument("--env-file", type=Path, default=Path(".env"))
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+    if args.env_file.is_file():
+        load_env_file(args.env_file)
+    origin = os.getenv("LEARNING_MCP_WEB_PUBLIC_URL", f"http://{args.host}:{args.port}")
+    app = create_app(public_url=origin)
+    uvicorn.run(app, host=args.host, port=args.port, access_log=False, proxy_headers=False)
+
+
+if __name__ == "__main__":
+    main()

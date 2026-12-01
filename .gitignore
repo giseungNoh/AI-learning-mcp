@@ -4,4 +4,10 @@ __pycache__/
 .pytest_cache/
 data/*.db
 data/*.db-*
+.env
+.env.*
+!.env.example
+data/*snapshot*.json
+dist/
+
 
