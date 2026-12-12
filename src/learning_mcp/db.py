@@ -150,6 +150,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     retry_count INTEGER NOT NULL DEFAULT 0,
     max_retries INTEGER NOT NULL DEFAULT 3,
     error TEXT,
+    run_after TEXT,
     created_at TEXT NOT NULL,
     started_at TEXT,
     finished_at TEXT,
@@ -247,6 +248,11 @@ class Database:
                 connection.execute("ALTER TABLE reviews ADD COLUMN verification_ref TEXT")
             if "official_sources_json" not in review_columns:
                 connection.execute("ALTER TABLE reviews ADD COLUMN official_sources_json TEXT NOT NULL DEFAULT '[]'")
+            if "study_meta_json" not in review_columns:
+                connection.execute("ALTER TABLE reviews ADD COLUMN study_meta_json TEXT NOT NULL DEFAULT '{}'")
+            job_columns = {row["name"] for row in connection.execute("PRAGMA table_info(jobs)")}
+            if "run_after" not in job_columns:
+                connection.execute("ALTER TABLE jobs ADD COLUMN run_after TEXT")
             connection.execute("UPDATE features SET review_state='reviewed' WHERE review_state='unreviewed' "
                                "AND EXISTS (SELECT 1 FROM reviews WHERE reviews.feature_id=features.id)")
             connection.execute("UPDATE features SET review_state='review_pending' "

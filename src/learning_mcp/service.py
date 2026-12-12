@@ -22,7 +22,12 @@ from . import git_tools, git_snapshot, jobs
 from .codex_usage import TOKEN_KEYS, empty_usage, scan_incremental, usage_delta
 from .config import Settings
 from .db import Database
-from .obsidian import export_review, render_review
+from .obsidian import (
+    export_book_evidence_bundle,
+    export_review,
+    render_book_evidence_bundle,
+    render_review,
+)
 from .projects import ensure_project
 
 # 개발 주도권/기여도 분류 타입 (사용자 주도, 공동 주도, AI 주도-검증됨, AI 주도-검증안됨)
@@ -81,9 +86,22 @@ class LearningService:
         """Best-effort background sync to Supabase when a local cloud session is configured."""
         if os.getenv("LEARNING_MCP_AUTO_SYNC", "1") == "0":
             return
-        db_path = Path(self.settings.db_path)
+        import sys
+        import tempfile
+        db_path = Path(self.settings.db_path).resolve()
         if not db_path.is_file():
             return
+        # Never sync temporary / unit-test SQLite databases to the user's real cloud account.
+        if os.getenv("LEARNING_MCP_AUTO_SYNC_FORCE") != "1":
+            if "unittest" in sys.modules or "pytest" in sys.modules:
+                return
+            tmp_roots = (
+                Path(tempfile.gettempdir()).resolve(),
+                Path("/tmp").resolve(),
+                Path("/var/folders").resolve(),
+            )
+            if any(db_path == root or root in db_path.parents for root in tmp_roots):
+                return
         from .cloud import CloudSessionStore
         store = CloudSessionStore()
         try:
@@ -457,29 +475,34 @@ class LearningService:
             phase: 동기화 시점 ('start': 시작 기준점 설정, 'update': 중간 갱신, 'finish': 최종 갱신)
         """
         self._feature(feature_id)
-        # 'latest' 전달 시 가장 최근에 수정된 세션 파일 탐색
+        codex_root = (self.settings.codex_session_root or (Path.home() / ".codex" / "sessions")).resolve()
+        claude_root = (self.settings.claude_session_root or (Path.home() / ".claude" / "projects")).resolve()
+        # 'latest' 전달 시 가장 최근에 수정된 세션 파일 탐색 (Codex + Claude Code)
         if session_file == "latest":
-            session_root = self.settings.codex_session_root or (Path.home() / ".codex" / "sessions")
-            candidates = list(session_root.glob("**/*.jsonl"))
+            candidates = list(codex_root.glob("**/*.jsonl"))
+            if claude_root.is_dir():
+                candidates.extend(claude_root.glob("**/*.jsonl"))
             if not candidates:
-                raise ValueError("no Codex rollout JSONL found")
+                raise ValueError("no Codex or Claude Code session JSONL found")
             path = max(candidates, key=lambda candidate: candidate.stat().st_mtime).resolve()
         else:
             path = Path(session_file).expanduser().resolve()
         
-        # 파일 존재 및 세션 루트 디렉토리 내부 경로인지 안전성 검증
+        # 파일 존재 및 허용된 세션 루트 디렉토리 내부 경로인지 안전성 검증
         if path.suffix != ".jsonl" or not path.is_file():
-            raise ValueError("session_file must be a readable Codex .jsonl file")
-        session_root = (self.settings.codex_session_root or (Path.home() / ".codex" / "sessions")).resolve()
-        if path != session_root and session_root not in path.parents:
-            raise ValueError(f"session_file must be under {session_root}")
+            raise ValueError("session_file must be a readable Codex or Claude .jsonl file")
+        in_codex = path == codex_root or codex_root in path.parents
+        in_claude = path == claude_root or claude_root in path.parents
+        if not (in_codex or in_claude):
+            raise ValueError(f"session_file must be under {codex_root} or {claude_root}")
+        provider = "claude" if (in_claude and not in_codex) else "codex"
 
         external_id = path.stem
         timestamp = now_iso()
         with self.db.connect() as connection:
             existing = connection.execute(
-                "SELECT * FROM sessions WHERE feature_id = ? AND provider = 'codex' AND external_id = ?",
-                (feature_id, external_id),
+                "SELECT * FROM sessions WHERE feature_id = ? AND provider = ? AND external_id = ?",
+                (feature_id, provider, external_id),
             ).fetchone()
         after_byte = existing["latest_byte"] if existing else 0
         after_line = existing["latest_line"] if existing and after_byte else 0
@@ -495,9 +518,10 @@ class LearningService:
                     """INSERT INTO sessions
                     (feature_id, provider, external_id, source_path, baseline_usage_json,
                      latest_usage_json, baseline_line, latest_line, latest_byte, measurement, attached_at, updated_at)
-                    VALUES (?, 'codex', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         feature_id,
+                        provider,
                         external_id,
                         str(path),
                         dumps(baseline),
@@ -973,6 +997,7 @@ class LearningService:
         export_to_obsidian: bool = True,
         verification_ref: str | None = None,
         official_sources: list[dict[str, str]] | None = None,
+        study_meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """
         기능 개발 완료 후 종합 회고 리뷰를 DB에 저장하고, Obsidian Vault가 설정된 경우 마크다운 파일로 내보냅니다.
@@ -997,6 +1022,7 @@ class LearningService:
         raw_sources = official_sources or []
         source_keys = {str(item.get("topic_key") or "") for item in raw_sources if isinstance(item, dict)}
         normalized_sources = validate_official_sources({"sources": raw_sources}, source_keys)
+        meta = study_meta if isinstance(study_meta, dict) else {}
         review = {
             "summary": summary,
             "code_flow": code_flow,
@@ -1006,24 +1032,27 @@ class LearningService:
             "next_topics": next_topics[:3],
             "verified": verified,
             "official_sources": normalized_sources,
+            "study_meta": meta,
         }
         token_totals, _ = self._token_totals(feature_id)
         obsidian_path: str | None = None
+        book_evidence_path: str | None = None
         digest: str | None = None
-        # Obsidian 내보내기 처리
+        # Obsidian 내보내기 처리 (리뷰 + /write-book용 book-evidence 번들 자동 생성)
         if export_to_obsidian and self.settings.obsidian_vault:
             content = render_review(feature, review, token_totals)
             obsidian_path, digest = export_review(
                 self.settings.obsidian_vault, feature, content, self.settings.obsidian_base_dir
             )
+            book_evidence_path = self._export_feature_book_evidence(feature, review, review_path=obsidian_path)
         timestamp = now_iso()
         with self.db.connect() as connection:
             cursor = connection.execute(
                 """INSERT INTO reviews
                 (feature_id, summary, code_flow, ownership_json, alternatives_json,
                  weaknesses_json, next_topics_json, verified, obsidian_path, created_at, verification_ref,
-                 official_sources_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 official_sources_json, study_meta_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     feature_id,
                     summary,
@@ -1037,6 +1066,7 @@ class LearningService:
                     timestamp,
                     verification_ref,
                     dumps(normalized_sources),
+                    dumps(meta),
                 ),
             )
             review_id = cursor.lastrowid
@@ -1046,8 +1076,101 @@ class LearningService:
             "review_id": review_id,
             "verified": verified,
             "obsidian_path": obsidian_path,
+            "book_evidence_path": book_evidence_path,
             "content_hash": digest,
         }
+
+    def _export_feature_book_evidence(
+        self,
+        feature: dict[str, Any],
+        review: dict[str, Any],
+        *,
+        review_path: str | None = None,
+    ) -> str | None:
+        if not self.settings.obsidian_vault:
+            return None
+        feature_id = feature["id"]
+        with self.db.connect() as connection:
+            decisions = [
+                dict(row) for row in connection.execute(
+                    "SELECT id, question, chosen_option, reason, decided_by FROM decisions WHERE feature_id=? ORDER BY id",
+                    (feature_id,),
+                ).fetchall()
+            ]
+            debug_attempts = [
+                dict(row) for row in connection.execute(
+                    "SELECT id, symptom, verification, outcome, status FROM debug_attempts WHERE feature_id=? ORDER BY id",
+                    (feature_id,),
+                ).fetchall()
+            ]
+            git_rows = connection.execute(
+                "SELECT summary, content FROM evidence WHERE feature_id=? AND kind='git-snapshot' "
+                "AND summary IN ('git:commits', 'git:changed-files')",
+                (feature_id,),
+            ).fetchall()
+        commits: list[str] = []
+        source_files: list[str] = []
+        for row in git_rows:
+            text = str(row["content"] or "")
+            if row["summary"] == "git:commits":
+                for line in text.splitlines():
+                    sha = line.strip().split(" ", 1)[0]
+                    if sha and len(sha) >= 7:
+                        commits.append(sha)
+            elif row["summary"] == "git:changed-files":
+                for line in text.splitlines():
+                    parts = line.strip().split("\t")
+                    fp = parts[-1].strip() if parts else ""
+                    if fp:
+                        source_files.append(fp)
+        bundle = render_book_evidence_bundle(
+            feature,
+            review,
+            decisions=decisions,
+            debug_attempts=debug_attempts,
+            commits=commits,
+            source_files=source_files,
+            review_path=review_path,
+        )
+        rel_path, _ = export_book_evidence_bundle(
+            self.settings.obsidian_vault,
+            feature,
+            bundle,
+            self.settings.obsidian_base_dir,
+        )
+        return rel_path
+
+    def export_book_evidence(self, project_slug: str | None = None) -> dict[str, Any]:
+        """Export Obsidian book-evidence bundles for all reviewed features (no manual verify required)."""
+        if not self.settings.obsidian_vault:
+            raise ValueError("LEARNING_MCP_OBSIDIAN_VAULT is not configured")
+        with self.db.connect() as connection:
+            if project_slug:
+                rows = connection.execute(
+                    "SELECT r.* FROM reviews r JOIN features f ON f.id = r.feature_id "
+                    "WHERE f.project_slug = ? ORDER BY r.id",
+                    (project_slug,),
+                ).fetchall()
+            else:
+                rows = connection.execute("SELECT * FROM reviews ORDER BY id").fetchall()
+        exported: list[str] = []
+        for row in rows:
+            feature = self._feature(row["feature_id"])
+            review = {
+                "summary": row["summary"],
+                "code_flow": row["code_flow"],
+                "ownership": loads(row["ownership_json"], {}),
+                "alternatives": loads(row["alternatives_json"], []),
+                "weaknesses": loads(row["weaknesses_json"], []),
+                "next_topics": loads(row["next_topics_json"], []),
+                "verified": bool(row["verified"]),
+                "official_sources": loads(row["official_sources_json"], []),
+                "study_meta": loads(row["study_meta_json"], {}) if "study_meta_json" in row.keys() else {},
+            }
+            path = self._export_feature_book_evidence(feature, review, review_path=row["obsidian_path"])
+            if path:
+                exported.append(path)
+        return {"exported_count": len(exported), "paths": exported}
 
     def finish_feature(self, feature_id: str) -> dict[str, Any]:
         """

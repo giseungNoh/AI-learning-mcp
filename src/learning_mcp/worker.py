@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import tempfile
 from pathlib import Path
@@ -15,6 +16,26 @@ from .gemini_client import GeminiClient
 from .learning import DAILY_PROMPT, FEATURE_PROMPT, daily_packet, feature_packet, store_daily
 from .official_sources import lookup_official_sources
 from .schemas import DAILY_JSON_SCHEMA, FEATURE_JSON_SCHEMA, validate_daily, validate_feature_review
+
+
+_RESET_RE = re.compile(
+    r"Resets in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?",
+    re.IGNORECASE,
+)
+
+
+def _rate_limit_delay_seconds(error_text: str) -> int | None:
+    upper = error_text.upper()
+    if "RESOURCE_EXHAUSTED" not in upper and "CODE 429" not in upper and "QUOTA REACHED" not in upper:
+        return None
+    match = _RESET_RE.search(error_text)
+    if match and any(match.groups()):
+        hours = int(match.group(1) or 0)
+        minutes = int(match.group(2) or 0)
+        seconds = int(match.group(3) or 0)
+        total = hours * 3600 + minutes * 60 + seconds + 30
+        return max(60, min(total, 6 * 3600))
+    return 900
 
 
 def run_once(service: LearningService) -> bool:
@@ -50,14 +71,32 @@ def run_once(service: LearningService) -> bool:
                      for index, topic in enumerate(review["next_topics"])],
                     scratch_path,
                 )
-            service.save_feature_review(job["feature_id"], review["summary"], review["code_flow"],
-                                        review["ownership"], review["alternatives"], review["weaknesses"],
-                                        review["next_topics"], verified=False,
-                                        official_sources=official_sources)
+            service.save_feature_review(
+                job["feature_id"],
+                review["summary"],
+                review["code_flow"],
+                review["ownership"],
+                review["alternatives"],
+                review["weaknesses"],
+                review["next_topics"],
+                verified=False,
+                official_sources=official_sources,
+                study_meta={
+                    "before_after_flow": review.get("before_after_flow", ""),
+                    "concepts": review.get("concepts", []),
+                    "role_split": review.get("role_split", {}),
+                    "unresolved_questions": review.get("unresolved_questions", []),
+                },
+            )
         else:
             raise ValueError(f"unsupported job type: {job['job_type']}")
     except Exception as exc:
-        jobs.fail(service.db, job["id"], str(exc))
+        err_text = str(exc)
+        delay = _rate_limit_delay_seconds(err_text)
+        if delay is not None:
+            jobs.fail(service.db, job["id"], err_text, delay_seconds=delay, preserve_retry=True)
+        else:
+            jobs.fail(service.db, job["id"], err_text)
     else:
         jobs.complete(service.db, job["id"])
         service._trigger_cloud_sync()

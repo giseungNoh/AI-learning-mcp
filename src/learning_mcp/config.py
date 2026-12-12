@@ -36,6 +36,7 @@ class Settings:
     project_root: Path
     obsidian_vault: Path | None
     codex_session_root: Path | None = None
+    claude_session_root: Path | None = None
     max_manifest_chars: int = 8_000
     max_evidence_chars: int = 12_000
     obsidian_base_dir: Path = Path("dev/wiki")
@@ -72,6 +73,10 @@ class Settings:
         codex_session_root = Path(
             os.getenv("LEARNING_MCP_CODEX_SESSION_ROOT", str(Path.home() / ".codex" / "sessions"))
         ).expanduser().resolve()
+        # Claude Code 세션 파일 경로: 기본값은 ~/.claude/projects
+        claude_session_root = Path(
+            os.getenv("LEARNING_MCP_CLAUDE_SESSION_ROOT", str(Path.home() / ".claude" / "projects"))
+        ).expanduser().resolve()
         
         return cls(
             home=home,
@@ -79,6 +84,7 @@ class Settings:
             project_root=project_root,
             obsidian_vault=obsidian_vault,
             codex_session_root=codex_session_root,
+            claude_session_root=claude_session_root,
             max_manifest_chars=int(os.getenv("LEARNING_MCP_MAX_MANIFEST_CHARS", "8000")),
             max_evidence_chars=int(os.getenv("LEARNING_MCP_MAX_EVIDENCE_CHARS", "12000")),
             obsidian_base_dir=obsidian_base_dir,

@@ -124,12 +124,52 @@ def conversation_events(path: Path, after_line: int = 0) -> list[dict[str, Any]]
     return events
 
 
+def _extract_claude_line(item: dict[str, Any]) -> tuple[str, str, dict[str, int] | None]:
+    """Extract (role, text, usage_delta) from a Claude Code session JSONL entry."""
+    item_type = item.get("type")
+    if item_type not in {"user", "assistant"}:
+        return "", "", None
+    message = item.get("message")
+    if not isinstance(message, dict):
+        return "", "", None
+    role = str(message.get("role") or item_type)
+    raw_content = message.get("content")
+    text = ""
+    if isinstance(raw_content, str):
+        text = raw_content
+    elif isinstance(raw_content, list):
+        parts: list[str] = []
+        for part in raw_content:
+            if isinstance(part, dict) and part.get("type") in {"text", "input_text", "output_text"}:
+                val = str(part.get("text", "")).strip()
+                if val:
+                    parts.append(val)
+        text = "\n".join(parts)
+    usage_raw = message.get("usage")
+    usage_inc: dict[str, int] | None = None
+    if isinstance(usage_raw, dict):
+        inp = int(usage_raw.get("input_tokens", 0) or 0)
+        cached = int(usage_raw.get("cache_read_input_tokens", 0) or 0) + int(
+            usage_raw.get("cache_creation_input_tokens", 0) or 0
+        )
+        out = int(usage_raw.get("output_tokens", 0) or 0)
+        usage_inc = {
+            "input_tokens": inp,
+            "cached_input_tokens": cached,
+            "output_tokens": out,
+            "reasoning_output_tokens": 0,
+            "total_tokens": inp + cached + out,
+        }
+    return role, text, usage_inc
+
+
 def scan_incremental(path: Path, after_byte: int = 0, after_line: int = 0,
                      previous_usage: dict[str, int] | None = None) -> tuple[dict[str, int], int, int, list[dict[str, Any]]]:
-    """Parse complete new JSONL lines only, returning the next byte cursor."""
+    """Parse complete new JSONL lines (Codex or Claude Code), returning the next byte cursor."""
     if path.stat().st_size < after_byte:
         after_byte, after_line = 0, 0
-    usage = previous_usage
+    usage = dict(previous_usage) if previous_usage is not None else None
+    claude_seen = False
     events: list[dict[str, Any]] = []
     line_number = after_line
     cursor = after_byte
@@ -144,29 +184,39 @@ def scan_incremental(path: Path, after_byte: int = 0, after_line: int = 0,
                 item = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
                 continue
-            payload = item.get("payload", {})
-            if not isinstance(payload, dict):
+            if not isinstance(item, dict):
                 continue
-            if item.get("type") == "event_msg" and payload.get("type") == "token_count":
-                info = payload.get("info") or {}
-                totals = info.get("total_token_usage") or {}
-                usage = {key: int(totals.get(key, 0) or 0) for key in TOKEN_KEYS}
             role = ""
             content = ""
-            if item.get("type") == "event_msg" and payload.get("type") in {"user_message", "agent_message"}:
-                role = "user" if payload["type"] == "user_message" else "assistant"
-                content = str(payload.get("message", ""))
-            elif item.get("type") == "response_item" and payload.get("type") == "message":
-                role = str(payload.get("role", ""))
-                parts = payload.get("content", [])
-                if isinstance(parts, list):
-                    content = "\n".join(str(part.get("text", "")) for part in parts if isinstance(part, dict)
-                                        and part.get("type") in {"input_text", "output_text", "text"})
+            payload = item.get("payload")
+            if isinstance(payload, dict):
+                if item.get("type") == "event_msg" and payload.get("type") == "token_count":
+                    info = payload.get("info") or {}
+                    totals = info.get("total_token_usage") or {}
+                    usage = {key: int(totals.get(key, 0) or 0) for key in TOKEN_KEYS}
+                if item.get("type") == "event_msg" and payload.get("type") in {"user_message", "agent_message"}:
+                    role = "user" if payload["type"] == "user_message" else "assistant"
+                    content = str(payload.get("message", ""))
+                elif item.get("type") == "response_item" and payload.get("type") == "message":
+                    role = str(payload.get("role", ""))
+                    parts = payload.get("content", [])
+                    if isinstance(parts, list):
+                        content = "\n".join(str(part.get("text", "")) for part in parts if isinstance(part, dict)
+                                            and part.get("type") in {"input_text", "output_text", "text"})
+            elif item.get("type") in {"user", "assistant"} and isinstance(item.get("message"), dict):
+                claude_seen = True
+                role, content, usage_inc = _extract_claude_line(item)
+                if usage_inc is not None:
+                    base = usage if usage is not None else empty_usage()
+                    usage = {key: int(base.get(key, 0)) + usage_inc[key] for key in TOKEN_KEYS}
             if role in {"user", "assistant"} and content.strip():
                 clean = content.strip()
                 events.append({"line": line_number, "role": role, "summary": clean.replace("\n", " ")[:240],
                                "content": clean[:4000], "timestamp": item.get("timestamp")})
     if usage is None:
-        raise ValueError(f"no Codex token_count event found in {path}")
+        if claude_seen:
+            usage = empty_usage()
+        else:
+            raise ValueError(f"no Codex token_count event found in {path}")
     return usage, line_number, cursor, events
 

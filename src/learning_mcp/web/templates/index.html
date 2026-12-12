@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light"><title>Learning MCP · 내 프로젝트로 배우기</title>
-  <link rel="icon" href="data:,"><link rel="stylesheet" href="/static/app.css">
+  <link rel="icon" type="image/png" href="/static/favicon.png"><link rel="stylesheet" href="/static/app.css">
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -74,15 +74,22 @@
         <div class="github-settings">
           <h3>GitHub 계정 연결</h3>
           <p id="github-status-text" class="hint">연결 상태 확인 중...</p>
-          <form id="github-connect-form" class="github-form">
-            <label for="github-token">GitHub Personal Access Token</label>
-            <div class="github-input-row">
-              <input id="github-token" type="password" autocomplete="off" minlength="10" maxlength="300" placeholder="github_pat_... 또는 ghp_...">
-              <button id="github-connect-btn" type="submit" class="primary-button">연결하기</button>
-              <button id="github-disconnect-btn" type="button" class="outline-button" hidden>연결 해제</button>
-            </div>
-            <p class="hint">Fine-grained PAT(Metadata/Contents 읽기 권한) 또는 classic PAT를 입력하면 암호화된 HttpOnly 쿠키에만 안전하게 보관됩니다.</p>
-          </form>
+          <div class="github-input-row">
+            <button id="github-oauth-btn" type="button" class="primary-button">GitHub로 연결하기 (비공개 저장소 포함)</button>
+            <button id="github-disconnect-btn" type="button" class="outline-button" hidden>연결 해제</button>
+          </div>
+          <p id="github-oauth-hint" class="hint">GitHub OAuth로 클릭 한 번에 공개·비공개 저장소를 안전하게 연결합니다.</p>
+          <details class="github-pat-details">
+            <summary class="hint">또는 Personal Access Token(PAT) 직접 입력</summary>
+            <form id="github-connect-form" class="github-form">
+              <label for="github-token">GitHub Personal Access Token</label>
+              <div class="github-input-row">
+                <input id="github-token" type="password" autocomplete="off" minlength="10" maxlength="300" placeholder="github_pat_... 또는 ghp_...">
+                <button id="github-connect-btn" type="submit" class="outline-button">토큰 연결</button>
+              </div>
+              <p class="hint">비공개 저장소까지 보려면 Classic PAT(<code>repo</code> 권한) 또는 Fine-grained PAT(All repositories + Metadata/Contents 읽기 권한)를 사용해 주세요.</p>
+            </form>
+          </details>
         </div>
         <div class="github-settings">
           <h3>등록된 기기 및 로컬 경로</h3>

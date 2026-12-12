@@ -38,6 +38,13 @@ _OWNERSHIP_ENTRY = {"type": "object", "properties": {
     "required": ["label", "confidence", "reason", "evidence_refs"]}
 FEATURE_JSON_SCHEMA = {"type": "object", "properties": {
     "summary": _STR, "code_flow": _STR,
+    "before_after_flow": _STR,
+    "concepts": {"type": "array", "items": {"type": "object", "properties": {
+        "name": _STR, "intuition": _STR, "code_location": _STR, "known_lang_comparison": _STR},
+        "required": ["name", "intuition"]}},
+    "role_split": {"type": "object", "properties": {
+        "user_decided": _STR_LIST, "ai_generated": _STR_LIST, "user_refined": _STR_LIST}},
+    "unresolved_questions": _STR_LIST,
     "ownership": {"type": "object", "properties": {area: _OWNERSHIP_ENTRY for area in
                   ("requirements", "architecture", "implementation", "debugging", "testing")},
                   "required": ["requirements", "architecture", "implementation", "debugging", "testing"]},
@@ -147,8 +154,33 @@ def validate_feature_review(value: dict[str, Any], allowed_refs: set[str]) -> di
         normalized[area] = {"label": entry["label"], "confidence": float(confidence),
                             "reason": _string(entry.get("reason"), "ownership.reason", 1000),
                             "evidence_refs": _refs(entry.get("evidence_refs", []), allowed_refs)}
+    concepts_out = []
+    raw_concepts = value.get("concepts") or []
+    if isinstance(raw_concepts, list):
+        for item in raw_concepts[:15]:
+            if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip():
+                concepts_out.append({
+                    "name": item["name"].strip()[:200],
+                    "intuition": str(item.get("intuition") or "").strip()[:1000],
+                    "code_location": str(item.get("code_location") or "").strip()[:300],
+                    "known_lang_comparison": str(item.get("known_lang_comparison") or "").strip()[:600],
+                })
+    raw_split = value.get("role_split") if isinstance(value.get("role_split"), dict) else {}
+    role_split = {
+        key: [str(x).strip()[:400] for x in (raw_split.get(key) or []) if isinstance(x, str) and x.strip()][:15]
+        for key in ("user_decided", "ai_generated", "user_refined")
+    }
+    unresolved = [
+        str(x).strip()[:400] for x in (value.get("unresolved_questions") or [])
+        if isinstance(x, str) and x.strip()
+    ][:10]
+    before_after = str(value.get("before_after_flow") or "").strip()[:4000]
     return {"summary": _string(value.get("summary"), "summary"),
             "code_flow": _string(value.get("code_flow"), "code_flow"),
+            "before_after_flow": before_after,
+            "concepts": concepts_out,
+            "role_split": role_split,
+            "unresolved_questions": unresolved,
             "ownership": normalized,
             "alternatives": [_string(x, "alternative", 500) for x in
                              _list(value.get("alternatives", []), "alternatives")],

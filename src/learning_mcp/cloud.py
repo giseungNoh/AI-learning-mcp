@@ -151,6 +151,25 @@ class SupabaseRepository:
     def get_record(self, table: str, record_id: str) -> dict | None:
         if table not in TABLES or not record_id or len(record_id) > 200:
             raise ValueError("Invalid record reference")
+
+    def list_by_feature(self, table: str, feature_id: str, *, limit: int = 50) -> list[dict]:
+        if table not in ("reviews", "decisions", "debug_attempts", "events", "concept_occurrences"):
+            raise ValueError("Unsupported feature-linked table")
+        if not feature_id or len(feature_id) > 200:
+            return []
+        owner = self._owner or self.current_user()
+        params = {
+            "select": "*",
+            "owner_id": f"eq.{owner}",
+            "feature_id": f"eq.{feature_id}",
+            "order": "created_at.desc,id.desc",
+            "limit": max(1, min(limit, 100)),
+        }
+        try:
+            result = self._request(f"/rest/v1/learning_{table}?{urlencode(params)}")
+        except CloudError:
+            return []
+        return result if isinstance(result, list) else []
         owner = self._owner or self.current_user()
         params = urlencode({"select": "*", "owner_id": "eq." + owner,
                             "id": "eq." + record_id, "limit": 1})

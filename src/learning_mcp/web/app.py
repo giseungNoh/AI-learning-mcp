@@ -31,6 +31,7 @@ ROOT = Path(__file__).parent
 COOKIE = "learning_session"
 OAUTH_COOKIE = "learning_oauth"
 GITHUB_COOKIE = "learning_github"
+GITHUB_OAUTH_COOKIE = "learning_github_oauth"
 RECORD_TYPES = ("features", "decisions", "debug_attempts", "reviews", "daily_reviews", "concepts")
 
 
@@ -82,7 +83,8 @@ def _derive_fernet(secret: str | None) -> Fernet:
 def create_app(connection: CloudConnection | None = None, *,
                public_url: str = "http://127.0.0.1:8765", auth=None, repository_factory=None,
                session_secret: str | None = None, allowed_hosts: list[str] | None = None,
-               github=None) -> FastAPI:
+               github=None, github_client_id: str | None = None,
+               github_client_secret: str | None = None) -> FastAPI:
     connection = connection or CloudConnection.from_env()
     origin = urlsplit(public_url)
     if (origin.scheme not in ("http", "https") or not origin.hostname or origin.username
@@ -99,6 +101,9 @@ def create_app(connection: CloudConnection | None = None, *,
     auth = auth or SupabaseAuth(connection)
     factory = repository_factory or SupabaseRepository
     github_client = github or GitHubClient()
+    gh_client_id = (github_client_id if github_client_id is not None else os.getenv("LEARNING_MCP_GITHUB_CLIENT_ID", "")).strip()
+    gh_client_secret = (github_client_secret if github_client_secret is not None else os.getenv("LEARNING_MCP_GITHUB_CLIENT_SECRET", "")).strip()
+    github_oauth_enabled = bool(gh_client_id and gh_client_secret)
     fernet = _derive_fernet(session_secret if session_secret is not None else os.getenv("LEARNING_MCP_WEB_SECRET"))
     revoked_sessions: dict[str, float] = {}
     used_oauth: dict[str, float] = {}
@@ -273,9 +278,17 @@ def create_app(connection: CloudConnection | None = None, *,
                 raise HTTPException(401, "다시 로그인해 주세요.") from None
         return session
 
-    def encode_github(token: str, user: dict) -> str:
+    def encode_github(token: str, user: dict, auth_type: str = "pat") -> str:
         payload = json.dumps(
-            {"t": token, "id": int(user["id"]), "login": str(user["login"]), "url": str(user.get("html_url", ""))},
+            {
+                "t": token,
+                "id": int(user["id"]),
+                "login": str(user["login"]),
+                "url": str(user.get("html_url", "")),
+                "at": auth_type,
+                "sc": list(user.get("scopes") or []),
+                "pr": user.get("has_private_scope"),
+            },
             separators=(",", ":"),
         ).encode("utf-8")
         return fernet.encrypt(payload).decode("ascii")
@@ -288,6 +301,31 @@ def create_app(connection: CloudConnection | None = None, *,
             if not isinstance(data.get("t"), str) or not data.get("login"):
                 return None
             return data
+        except (InvalidToken, KeyError, TypeError, ValueError, UnicodeDecodeError):
+            return None
+
+    def encode_github_oauth(state: str, until: float) -> str:
+        payload = json.dumps(
+            {"s": state, "u": until, "j": secrets.token_urlsafe(16)},
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return fernet.encrypt(payload).decode("ascii")
+
+    def decode_github_oauth(raw: str | None) -> tuple[str, float, str] | None:
+        if not raw or len(raw) > 4096:
+            return None
+        try:
+            data = json.loads(fernet.decrypt(raw.encode("ascii"), ttl=600))
+            state = str(data["s"])
+            until = float(data["u"])
+            jti = str(data["j"])
+            if until < time.time():
+                return None
+            with sessions_lock:
+                prune_revoked(used_oauth)
+                if jti in used_oauth:
+                    return None
+            return state, until, jti
         except (InvalidToken, KeyError, TypeError, ValueError, UnicodeDecodeError):
             return None
 
@@ -459,6 +497,30 @@ def create_app(connection: CloudConnection | None = None, *,
             raise HTTPException(404, "기록을 찾을 수 없습니다.")
         return {"kind": kind, "record": record}
 
+    @app.get("/api/features/{feature_id}/study-card")
+    def feature_study_card(request: Request, feature_id: str):
+        if len(feature_id) > 200:
+            raise HTTPException(404, "기록을 찾을 수 없습니다.")
+        repo = repository(request)
+        feature = repo.get_record("features", feature_id)
+        if feature is None:
+            raise HTTPException(404, "기록을 찾을 수 없습니다.")
+        reviews = repo.list_by_feature("reviews", feature_id, limit=5) if hasattr(repo, "list_by_feature") else []
+        decisions = repo.list_by_feature("decisions", feature_id, limit=20) if hasattr(repo, "list_by_feature") else []
+        debug_attempts = repo.list_by_feature("debug_attempts", feature_id, limit=20) if hasattr(repo, "list_by_feature") else []
+        project_id = feature.get("project_id")
+        github_activities = (
+            repo.list_github_activities(str(project_id))[:10]
+            if project_id and hasattr(repo, "list_github_activities") else []
+        )
+        return {
+            "feature": feature,
+            "review": reviews[0] if reviews else None,
+            "decisions": decisions,
+            "debug_attempts": debug_attempts,
+            "github_activities": github_activities,
+        }
+
     @app.get("/api/settings")
     def settings(request: Request):
         repo = repository(request)
@@ -480,18 +542,101 @@ def create_app(connection: CloudConnection | None = None, *,
         gh = decode_github(request.cookies.get(GITHUB_COOKIE))
         db_conn = repo.get_github_connection()
         if gh:
+            if db_conn is None:
+                db_conn = repo.upsert_github_connection(int(gh["id"]), str(gh["login"]), str(gh.get("at") or "oauth"))
             return {
                 "authenticated": True,
+                "oauth_enabled": github_oauth_enabled,
+                "auth_type": gh.get("at") or "pat",
                 "account_login": gh["login"],
                 "account_url": gh.get("url") or f"https://github.com/{gh['login']}",
+                "scopes": gh.get("sc") or [],
+                "private_repo_access": gh.get("pr"),
                 "persisted": db_conn is not None,
             }
         return {
             "authenticated": False,
+            "oauth_enabled": github_oauth_enabled,
+            "auth_type": None,
             "account_login": db_conn.get("account_login") if db_conn else None,
             "account_url": None,
+            "scopes": [],
+            "private_repo_access": None,
             "persisted": db_conn is not None,
         }
+
+    @app.post("/api/connections/github/oauth/start")
+    def github_oauth_start(request: Request):
+        active_session(request)
+        if not github_oauth_enabled:
+            raise HTTPException(
+                400,
+                "서버에 GitHub OAuth(LEARNING_MCP_GITHUB_CLIENT_ID / LEARNING_MCP_GITHUB_CLIENT_SECRET)가 설정되지 않았습니다.",
+            )
+        state = secrets.token_urlsafe(32)
+        redirect_uri = f"{public_url}/auth/github/callback"
+        url = github_client.authorize_url(gh_client_id, redirect_uri, state, scope="repo read:user")
+        response = JSONResponse({"url": url})
+        response.set_cookie(
+            GITHUB_OAUTH_COOKIE,
+            encode_github_oauth(state, time.time() + 600),
+            httponly=True,
+            secure=origin.scheme == "https",
+            samesite="lax",
+            max_age=600,
+            path="/auth/github",
+        )
+        return response
+
+    @app.get("/auth/github/callback")
+    def github_oauth_callback(request: Request):
+        flow = decode_github_oauth(request.cookies.get(GITHUB_OAUTH_COOKIE, ""))
+        if flow:
+            with sessions_lock:
+                prune_revoked(used_oauth)
+                if len(used_oauth) >= 2000:
+                    used_oauth.clear()
+                used_oauth[flow[2]] = flow[1]
+        code = request.query_params.get("code", "")
+        state = request.query_params.get("state", "")
+        if (
+            not github_oauth_enabled
+            or not flow
+            or flow[1] < time.time()
+            or not code
+            or len(code) > 2048
+            or not secrets.compare_digest(flow[0], state)
+            or request.query_params.get("error")
+        ):
+            response = RedirectResponse("/?github_error=oauth_incomplete", status_code=303)
+        else:
+            try:
+                redirect_uri = f"{public_url}/auth/github/callback"
+                token_data = github_client.exchange_oauth_code(gh_client_id, gh_client_secret, code, redirect_uri)
+                user = github_client.get_user(token_data["access_token"])
+                if not user.get("scopes") and token_data.get("scopes"):
+                    user["scopes"] = token_data["scopes"]
+                    user["has_private_scope"] = "repo" in token_data["scopes"]
+                response = RedirectResponse("/?github_connected=1", status_code=303)
+                response.set_cookie(
+                    GITHUB_COOKIE,
+                    encode_github(token_data["access_token"], user, auth_type="oauth"),
+                    httponly=True,
+                    secure=origin.scheme == "https",
+                    samesite="lax",
+                    max_age=2592000,
+                    path="/",
+                )
+            except (CloudError, KeyError, TypeError, ValueError):
+                response = RedirectResponse("/?github_error=oauth_failed", status_code=303)
+        response.delete_cookie(
+            GITHUB_OAUTH_COOKIE,
+            path="/auth/github",
+            secure=origin.scheme == "https",
+            httponly=True,
+            samesite="lax",
+        )
+        return response
 
     @app.post("/api/connections/github")
     def github_connect(request: Request, body: GitHubTokenInput):
@@ -501,13 +646,17 @@ def create_app(connection: CloudConnection | None = None, *,
         persisted = repo.upsert_github_connection(user["id"], user["login"], "pat") is not None
         response = JSONResponse({
             "authenticated": True,
+            "oauth_enabled": github_oauth_enabled,
+            "auth_type": "pat",
             "account_login": user["login"],
             "account_url": user["html_url"],
+            "scopes": user.get("scopes") or [],
+            "private_repo_access": user.get("has_private_scope"),
             "persisted": persisted,
         })
         response.set_cookie(
             GITHUB_COOKIE,
-            encode_github(token, user),
+            encode_github(token, user, auth_type="pat"),
             httponly=True,
             secure=origin.scheme == "https",
             samesite="strict",

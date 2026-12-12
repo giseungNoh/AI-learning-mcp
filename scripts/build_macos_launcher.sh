@@ -17,6 +17,10 @@ TARGET_URL="${1:-}"
 rm -rf "${APP_DIR}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
+if [[ -f "${REPO_DIR}/scripts/assets/AppIcon.icns" ]]; then
+  cp "${REPO_DIR}/scripts/assets/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
+fi
+
 cat > "${CONTENTS_DIR}/Info.plist" << 'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -34,6 +38,8 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'PLIST'
   <string>0.1.0</string>
   <key>CFBundleExecutable</key>
   <string>learning-mcp-launcher</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>LSUIElement</key>

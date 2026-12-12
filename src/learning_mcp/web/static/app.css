@@ -18,3 +18,11 @@ dialog{width:min(800px,calc(100% - 32px));max-height:85dvh;border:1px solid var(
 .github-dialog-body{display:flex;flex-direction:column;gap:12px;min-width:min(560px,82vw)}
 .github-target-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px}
 .github-target-row select{flex:1;min-width:200px}
+.github-pat-details{margin-top:10px}
+.github-pat-details summary{cursor:pointer}
+.study-card{display:flex;flex-direction:column;gap:14px}
+.study-section{border:1px solid var(--border,#e5e7eb);border-radius:10px;padding:12px 14px;background:var(--surface,#fafafa)}
+.study-section h3{margin:0 0 8px;font-size:14px;font-weight:700}
+.study-section p{margin:4px 0;line-height:1.55;font-size:13.5px}
+.study-section ul{margin:6px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:4px;font-size:13.5px}
+.study-section pre{margin:8px 0 0;padding:10px;border-radius:8px;overflow:auto;white-space:pre-wrap;font-size:12.5px;background:rgba(15,23,42,.05)}

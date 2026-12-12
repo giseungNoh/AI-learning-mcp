@@ -42,9 +42,57 @@ def normalize_remote(url: str | None) -> str:
 class GitHubClient:
     """Minimal GitHub REST API v3 client using per-user tokens."""
 
-    def __init__(self, api_base: str = "https://api.github.com"):
+    def __init__(self, api_base: str = "https://api.github.com", oauth_base: str = "https://github.com"):
         self.api_base = api_base.rstrip("/")
+        self.oauth_base = oauth_base.rstrip("/")
         self._http = build_opener(_NoRedirect())
+
+    def authorize_url(self, client_id: str, redirect_uri: str, state: str,
+                      scope: str = "repo read:user") -> str:
+        params = urlencode({
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "scope": scope,
+            "state": state,
+        })
+        return f"{self.oauth_base}/login/oauth/authorize?{params}"
+
+    def exchange_oauth_code(self, client_id: str, client_secret: str, code: str,
+                            redirect_uri: str) -> dict[str, Any]:
+        payload = urlencode({
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "code": code,
+            "redirect_uri": redirect_uri,
+        }).encode("utf-8")
+        request = Request(
+            f"{self.oauth_base}/login/oauth/access_token",
+            data=payload,
+            headers={
+                "Accept": "application/json",
+                "Content-Type": "application/x-www-form-urlencoded",
+                "User-Agent": "Learning-MCP",
+            },
+            method="POST",
+        )
+        try:
+            with self._http.open(request, timeout=20) as response:
+                data = json.load(response)
+        except HTTPError as error:
+            status = error.code
+            error.close()
+            raise CloudError("GitHub OAuth 토큰 교환에 실패했습니다.", status, "github_oauth_failed") from None
+        except (URLError, OSError, ValueError):
+            raise CloudError("GitHub OAuth 서버에 연결할 수 없습니다.", 502, "github_network") from None
+        if not isinstance(data, dict) or not data.get("access_token"):
+            raise CloudError("GitHub OAuth 인증 코드를 확인하지 못했습니다.", 401, "github_oauth_failed")
+        raw_scope = str(data.get("scope") or "")
+        scopes = [s.strip() for s in re.split(r"[\s,]+", raw_scope) if s.strip()]
+        return {
+            "access_token": str(data["access_token"]),
+            "scopes": scopes,
+            "token_type": str(data.get("token_type") or "bearer"),
+        }
 
     def _request(self, path: str, token: str) -> tuple[Any, dict[str, str]]:
         headers = {
@@ -74,14 +122,20 @@ class GitHubClient:
             raise CloudError("GitHub에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.", 502, "github_network") from None
 
     def get_user(self, token: str) -> dict[str, Any]:
-        data, _ = self._request("/user", token)
+        data, headers = self._request("/user", token)
         if not isinstance(data, dict) or not data.get("id") or not data.get("login"):
             raise CloudError("GitHub 계정 정보를 확인할 수 없습니다.", 502, "github_invalid_user")
+        raw_scopes = headers.get("x-oauth-scopes", "").strip()
+        scopes = [s.strip() for s in raw_scopes.split(",") if s.strip()] if raw_scopes else []
+        # Fine-grained PATs omit x-oauth-scopes; classic PAT / OAuth tokens include it.
+        has_private_scope: bool | None = ("repo" in scopes) if scopes else None
         return {
             "id": int(data["id"]),
             "login": str(data["login"]),
             "name": str(data.get("name") or data["login"]),
             "html_url": str(data.get("html_url") or f"https://github.com/{data['login']}"),
+            "scopes": scopes,
+            "has_private_scope": has_private_scope,
         }
 
     def list_repositories(self, token: str, *, page: int = 1, per_page: int = 20, query: str = "") -> dict[str, Any]:
@@ -89,17 +143,28 @@ class GitHubClient:
         per_page = max(1, min(per_page, 50))
         q = query.strip().lower()
         if q:
-            params = urlencode({
-                "sort": "updated",
-                "direction": "desc",
-                "per_page": 100,
-                "page": 1,
-                "affiliation": "owner,collaborator,organization_member",
-            })
-            rows, _ = self._request(f"/user/repos?{params}", token)
-            if not isinstance(rows, list):
-                raise CloudError("GitHub 저장소 목록을 확인할 수 없습니다.", 502)
-            filtered = [r for r in rows if isinstance(r, dict) and q in str(r.get("full_name", "")).lower()]
+            # Paginate through /user/repos (up to 10 pages = 1,000 repos) so private and older repos are searchable.
+            all_rows: list[dict[str, Any]] = []
+            max_pages = 10
+            for fetch_page in range(1, max_pages + 1):
+                params = urlencode({
+                    "sort": "updated",
+                    "direction": "desc",
+                    "visibility": "all",
+                    "per_page": 100,
+                    "page": fetch_page,
+                    "affiliation": "owner,collaborator,organization_member",
+                })
+                rows, headers = self._request(f"/user/repos?{params}", token)
+                if not isinstance(rows, list):
+                    raise CloudError("GitHub 저장소 목록을 확인할 수 없습니다.", 502)
+                all_rows.extend(r for r in rows if isinstance(r, dict))
+                if 'rel="next"' not in headers.get("link", "") or len(rows) < 100:
+                    break
+            filtered = [
+                r for r in all_rows
+                if q in str(r.get("full_name", "")).lower() or q in str(r.get("name", "")).lower()
+            ]
             start = (page - 1) * per_page
             chunk = filtered[start:start + per_page]
             has_next = start + per_page < len(filtered)
@@ -107,6 +172,7 @@ class GitHubClient:
             params = urlencode({
                 "sort": "updated",
                 "direction": "desc",
+                "visibility": "all",
                 "per_page": per_page,
                 "page": page,
                 "affiliation": "owner,collaborator,organization_member",

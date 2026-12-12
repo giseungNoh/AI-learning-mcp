@@ -20,11 +20,16 @@ weaknesses (array of {concept, reason, confidence, evidence_refs}),
 review_candidates (array of strings). Cite only supplied refs. Do not infer a user weakness
 from AI-authored text or token counts. Use empty arrays when evidence is insufficient."""
 
-FEATURE_PROMPT = """Review this completed feature using only supplied evidence. Return JSON with
-summary, code_flow, ownership (requirements, architecture, implementation, debugging, testing;
-each {label, confidence, reason, evidence_refs}), alternatives, weaknesses, next_topics.
-Ownership labels: human-led, shared, ai-led-verified, ai-led-unverified. Do not infer ownership
-from token counts. Cite only supplied refs. If evidence is weak, use ai-led-unverified and low confidence."""
+FEATURE_PROMPT = """Review this completed feature using only supplied evidence so the developer can study it and later turn it into an Obsidian study book. Return JSON with:
+- summary: concise overview of what changed and why;
+- before_after_flow: concrete Before (problem/previous state) -> After (new data & control flow with key file/symbol names);
+- code_flow: step-by-step execution trace referencing actual files/symbols from the evidence;
+- concepts: array of key technical/CS concepts appearing in this commit [{name, intuition, code_location, known_lang_comparison (compare with Swift/general concept when helpful)}];
+- role_split: {user_decided: [decisions/designs made by human], ai_generated: [implementation delegated to AI], user_refined: [defects/edge cases caught or refined by human]};
+- unresolved_questions: array of open questions or edge cases worth revisiting later;
+- ownership (requirements, architecture, implementation, debugging, testing; each {label, confidence, reason, evidence_refs});
+- alternatives, weaknesses, next_topics.
+Ownership labels: human-led, shared, ai-led-verified, ai-led-unverified. Do not infer ownership from token counts. Cite only supplied refs. Never invent events not present in the evidence."""
 
 
 def _safe_git_listing(content: str, root: Path | None) -> str:
