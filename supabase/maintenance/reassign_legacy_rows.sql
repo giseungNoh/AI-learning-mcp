@@ -20,7 +20,7 @@ begin;
 
 do $$
 declare
-    v_device text := 'dev-a8db8c794b58bcb0';   -- <-- device_id (~/.config/learning-mcp/device_id)
+    v_device text := 'dev-xxxxxxxxxxxxxxxx';   -- <-- device_id (~/.config/learning-mcp/device_id)
     v_owner  uuid;                             -- looked up from learning_devices
     v_name text;
     v_table text;
