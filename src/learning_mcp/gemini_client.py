@@ -65,6 +65,9 @@ class GeminiClient:
             label = "Evidence"
         prompt = boundary + "\n\n" + instruction + f"\n\n{label}:\n" + safe_json(packet)
         output_path = cwd / "codex-last-message.txt"
+        if self.backend == "codex" and schema:
+            # Codex gets no --output-schema, so the expected shape and value ranges go in the prompt.
+            prompt += "\n\nThe JSON object must conform to this JSON Schema:\n" + json.dumps(schema, ensure_ascii=False)
         if self.backend == "codex":
             # Read-only sandbox in an empty scratch directory; the answer is the final message only.
             # No --output-schema: the review schemas are not strict-mode schemas, and callers validate.
