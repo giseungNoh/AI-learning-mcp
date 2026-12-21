@@ -120,14 +120,41 @@ class SupabaseRepositoryTests(unittest.TestCase):
         tables = {name: [] for name in TABLES}
         counts = {name: 0 for name in TABLES}
         with patch.object(self.repo, '_request', side_effect=[{'id': OWNER}, counts]) as call:
-            self.assertEqual(self.repo.import_snapshot(tables), counts)
+            self.assertEqual(self.repo.import_snapshot(tables, 'dev-a'), counts)
             self.assertEqual(call.call_count, 2)
-            self.assertEqual(call.call_args.args, ('/rest/v1/rpc/learning_import_snapshot', {'p_tables': tables}))
+            self.assertEqual(call.call_args.args, ('/rest/v1/rpc/learning_import_snapshot',
+                                                   {'p_tables': tables, 'p_device_id': 'dev-a'}))
         with patch.object(self.repo, '_request', side_effect=[{'id': OWNER}, {}]):
             with self.assertRaises(CloudError):
-                self.repo.import_snapshot(tables)
+                self.repo.import_snapshot(tables, 'dev-a')
         with self.assertRaises(ValueError):
-            self.repo.import_snapshot({'projects': [{'owner_id': OWNER}]})
+            self.repo.import_snapshot({'projects': [{'owner_id': OWNER}]}, 'dev-a')
+
+    def test_sync_sends_device_id_and_rejects_reserved_or_forged_scope(self):
+        tables = {'features': [{'id': 'F-20261201-001'}]}
+        with patch.object(self.repo, '_request', side_effect=[{'id': OWNER}, {'features': 1}]) as call:
+            self.repo.sync_snapshot(tables, 'dev-a')
+            self.assertEqual(call.call_args.args, ('/rest/v1/rpc/learning_sync_snapshot',
+                                                   {'p_tables': tables, 'p_device_id': 'dev-a'}))
+        with patch.object(self.repo, '_request') as call:
+            for bad in ('legacy', '', 'dev a', 'x' * 121):
+                with self.assertRaises(ValueError):
+                    self.repo.sync_snapshot(tables, bad)
+            with self.assertRaises(ValueError):
+                self.repo.sync_snapshot({'features': [{'id': 'F', 'device_id': 'dev-b'}]}, 'dev-a')
+            call.assert_not_called()
+
+    def test_device_filter_on_scoped_reads(self):
+        self.repo._owner = OWNER
+        with patch.object(self.repo, '_request', return_value=[]) as call:
+            self.repo.get_record('features', 'F-1', device_id='legacy')
+            self.assertIn('device_id=eq.legacy', call.call_args.args[0])
+            self.repo.get_record('projects', 'P-1', device_id='dev-a')
+            self.assertNotIn('device_id', call.call_args.args[0])
+            self.repo.list_by_feature('reviews', 'F-1', device_id='dev-a')
+            self.assertIn('device_id=eq.dev-a', call.call_args.args[0])
+        with self.assertRaises(ValueError):
+            self.repo.get_record('features', 'F-1', device_id='dev&id=eq.x')
 
     def test_invalid_identity_and_http_errors_do_not_leak_tokens(self):
         with patch.object(self.repo, '_request', return_value={'id': 'fake'}):

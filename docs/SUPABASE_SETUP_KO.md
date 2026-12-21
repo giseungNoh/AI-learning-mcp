@@ -50,7 +50,9 @@ uv run --extra web learning-mcp-web --port 8765
 2. Project URL과 Publishable key(`sb_publishable_...`)를 준비한다.
 3. SQL migration 내용을 확인한 뒤 Dashboard SQL Editor 또는 Supabase CLI로 적용한다.
 
-적용할 파일: [`202612010001_learning_cloud.sql`](../supabase/migrations/202612010001_learning_cloud.sql)
+적용할 파일(번호 순서대로): [`supabase/migrations/`](../supabase/migrations/)의 `202612010001` ~ `202612010005`.
+
+`202612010005_device_scoped_ids.sql`부터 기능·결정·리뷰 등 로컬 순번 ID를 쓰는 테이블은 `(owner_id, device_id, id)`로 구분된다. 두 기기가 같은 `F-YYYYMMDD-NNN`/정수 ID를 만들어도 서로 덮어쓰지 않는다. `projects`·`concepts`는 기기 간에 공유된다. 적용 전 이미 올라가 있던 행은 `device_id = 'legacy'`가 되며, 같은 기기에서 다시 동기화하면 legacy 행과 새 기기 행이 중복으로 보인다. 이 migration을 적용한 뒤에는 클라이언트도 함께 업데이트해야 한다(구버전 단일 인자 RPC는 삭제됨).
 
 이 작업은 프로젝트에 11개 테이블과 함수를 추가한다. 실제 프로젝트의 기존 테이블은 변경하지 않는다. 같은 이름의 테이블이 있으면 먼저 충돌을 확인한다. private Storage와 Auth 로그인 UI는 아직 구성하지 않았다.
 
@@ -104,6 +106,6 @@ uv run learning-mcp-cloud import /absolute/private/path/learning-snapshot.json
 uv run --extra web --extra test python -m unittest discover -s tests -v
 ```
 
-`tests/cloud_postgres.sql`은 **비어 있는 임시 PostgreSQL 전용** 테스트다. Supabase의 Auth 최소 모델을 만들어 실제 테이블·RLS·RPC를 검증하므로 운영 Supabase에 실행하지 않는다. migration을 컨테이너의 `/tmp/learning-cloud.sql`에 복사한 뒤 테스트 파일을 psql로 실행한다. 실제 Supabase의 Auth·Data API 연결 검증은 프로젝트 연결 후 별도로 수행한다.
+`tests/cloud_postgres.sql`은 **비어 있는 임시 PostgreSQL 전용** 테스트다. Supabase의 Auth 최소 모델을 만들어 실제 테이블·RLS·RPC를 검증하므로 운영 Supabase에 실행하지 않는다. 모든 migration을 순서대로 이어 붙여 컨테이너의 `/tmp/learning-cloud.sql`에 복사한 뒤 테스트 파일을 psql로 실행한다. 실제 Supabase의 Auth·Data API 연결 검증은 프로젝트 연결 후 별도로 수행한다.
 
 확인 항목: 익명 접근 거부, 다른 계정 조회·쓰기 거부, 소유권 위조 거부, 계정 간 FK 연결 거부, 재시도, 충돌 시 전체 롤백, 알 수 없는 컬럼 거부.

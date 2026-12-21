@@ -489,25 +489,34 @@ def create_app(connection: CloudConnection | None = None, *,
             kind, limit=20, offset=offset, project_id=project_id, recent=True)}
 
     @app.get("/api/records/{kind}/{record_id}")
-    def detail(request: Request, kind: str, record_id: str):
+    def detail(request: Request, kind: str, record_id: str, device_id: str | None = None):
         if kind not in RECORD_TYPES or len(record_id) > 200:
             raise HTTPException(404, "기록을 찾을 수 없습니다.")
-        record = repository(request).get_record(kind, record_id)
+        try:
+            record = repository(request).get_record(kind, record_id, device_id=device_id)
+        except ValueError:
+            raise HTTPException(404, "기록을 찾을 수 없습니다.") from None
         if record is None:
             raise HTTPException(404, "기록을 찾을 수 없습니다.")
         return {"kind": kind, "record": record}
 
     @app.get("/api/features/{feature_id}/study-card")
-    def feature_study_card(request: Request, feature_id: str):
+    def feature_study_card(request: Request, feature_id: str, device_id: str | None = None):
         if len(feature_id) > 200:
             raise HTTPException(404, "기록을 찾을 수 없습니다.")
         repo = repository(request)
-        feature = repo.get_record("features", feature_id)
+        try:
+            feature = repo.get_record("features", feature_id, device_id=device_id)
+        except ValueError:
+            raise HTTPException(404, "기록을 찾을 수 없습니다.") from None
         if feature is None:
             raise HTTPException(404, "기록을 찾을 수 없습니다.")
-        reviews = repo.list_by_feature("reviews", feature_id, limit=5) if hasattr(repo, "list_by_feature") else []
-        decisions = repo.list_by_feature("decisions", feature_id, limit=20) if hasattr(repo, "list_by_feature") else []
-        debug_attempts = repo.list_by_feature("debug_attempts", feature_id, limit=20) if hasattr(repo, "list_by_feature") else []
+        # Feature ids repeat across devices; children must come from the feature's own device.
+        scope = feature.get("device_id")
+        scope = scope if isinstance(scope, str) and scope else None
+        reviews = repo.list_by_feature("reviews", feature_id, limit=5, device_id=scope)
+        decisions = repo.list_by_feature("decisions", feature_id, limit=20, device_id=scope)
+        debug_attempts = repo.list_by_feature("debug_attempts", feature_id, limit=20, device_id=scope)
         project_id = feature.get("project_id")
         github_activities = (
             repo.list_github_activities(str(project_id))[:10]
