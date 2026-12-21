@@ -127,6 +127,19 @@ class WebTests(unittest.TestCase):
         self.repo.get_record.return_value = None
         self.assertEqual(self.client.get('/api/records/features/F-missing').status_code, 404)
 
+    def test_study_card_reads_children_from_the_features_device(self):
+        self.login()
+        self.repo.get_record.return_value = {'id': 'F-1', 'device_id': 'dev-b', 'project_id': None}
+        self.repo.list_by_feature.return_value = []
+        response = self.client.get('/api/features/F-1/study-card?device_id=dev-b')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.repo.get_record.call_args.kwargs['device_id'], 'dev-b')
+        for call in self.repo.list_by_feature.call_args_list:
+            self.assertEqual(call.kwargs['device_id'], 'dev-b')
+        self.repo.get_record.side_effect = ValueError('Invalid device id')
+        self.assertEqual(self.client.get('/api/features/F-1/study-card?device_id=bad%20id').status_code, 404)
+        self.assertEqual(self.client.get('/api/records/features/F-1?device_id=bad%20id').status_code, 404)
+
     def test_rate_limit_and_session_refresh(self):
         self.auth.sign_in.return_value['expires_in'] = 1
         self.login()

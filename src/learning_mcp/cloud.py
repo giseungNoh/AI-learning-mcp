@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -16,6 +17,18 @@ TABLES = (
     "projects", "features", "decisions", "debug_attempts", "reviews", "concepts",
     "concept_occurrences", "daily_reviews", "pending_questions", "evidence", "events",
 )
+# Rows keyed by (owner_id, device_id, id): their ids are local sequences, so the same id on two
+# devices names two different records. projects and concepts stay shared across devices.
+DEVICE_SCOPED_TABLES = frozenset(TABLES) - {"projects", "concepts"}
+_DEVICE_ID = re.compile(r"[A-Za-z0-9._-]{1,120}")
+
+
+def _check_device_id(device_id: str, *, allow_legacy: bool = False) -> str:
+    # 'legacy' marks rows synced before device scoping: readable, but no device may write as it.
+    if (not isinstance(device_id, str) or not _DEVICE_ID.fullmatch(device_id)
+            or (device_id == "legacy" and not allow_legacy)):
+        raise ValueError("Invalid device id")
+    return device_id
 
 
 class CloudError(RuntimeError):
@@ -148,11 +161,22 @@ class SupabaseRepository:
             raise CloudError("Supabase returned invalid records")
         return result
 
-    def get_record(self, table: str, record_id: str) -> dict | None:
+    def get_record(self, table: str, record_id: str, *, device_id: str | None = None) -> dict | None:
+        """Without device_id a device-scoped id may match several devices; the first is returned."""
         if table not in TABLES or not record_id or len(record_id) > 200:
             raise ValueError("Invalid record reference")
+        owner = self._owner or self.current_user()
+        params = {"select": "*", "owner_id": "eq." + owner, "id": "eq." + record_id, "limit": 1}
+        if device_id is not None and table in DEVICE_SCOPED_TABLES:
+            params["device_id"] = "eq." + _check_device_id(device_id, allow_legacy=True)
+        params = urlencode(params)
+        rows = self._request(f"/rest/v1/learning_{table}?{params}")
+        if not isinstance(rows, list):
+            raise CloudError("Supabase returned invalid records")
+        return rows[0] if rows else None
 
-    def list_by_feature(self, table: str, feature_id: str, *, limit: int = 50) -> list[dict]:
+    def list_by_feature(self, table: str, feature_id: str, *, limit: int = 50,
+                        device_id: str | None = None) -> list[dict]:
         if table not in ("reviews", "decisions", "debug_attempts", "events", "concept_occurrences"):
             raise ValueError("Unsupported feature-linked table")
         if not feature_id or len(feature_id) > 200:
@@ -165,18 +189,13 @@ class SupabaseRepository:
             "order": "created_at.desc,id.desc",
             "limit": max(1, min(limit, 100)),
         }
+        if device_id is not None:
+            params["device_id"] = "eq." + _check_device_id(device_id, allow_legacy=True)
         try:
             result = self._request(f"/rest/v1/learning_{table}?{urlencode(params)}")
         except CloudError:
             return []
         return result if isinstance(result, list) else []
-        owner = self._owner or self.current_user()
-        params = urlencode({"select": "*", "owner_id": "eq." + owner,
-                            "id": "eq." + record_id, "limit": 1})
-        rows = self._request(f"/rest/v1/learning_{table}?{params}")
-        if not isinstance(rows, list):
-            raise CloudError("Supabase returned invalid records")
-        return rows[0] if rows else None
 
     def count_records(self, table: str, *, verified: bool = False) -> int:
         if table not in TABLES or (verified and table != "reviews"):
@@ -199,28 +218,32 @@ class SupabaseRepository:
         except (URLError, OSError, ValueError, TypeError, KeyError):
             raise CloudError("기록 개수를 조회할 수 없습니다.") from None
 
-    def import_snapshot(self, tables: dict[str, list[dict]]) -> dict:
+    def import_snapshot(self, tables: dict[str, list[dict]], device_id: str) -> dict:
         if set(tables) - set(TABLES):
             raise ValueError("Unsupported import table")
-        if any(not isinstance(rows, list) or any(not isinstance(row, dict) or "owner_id" in row
+        if any(not isinstance(rows, list) or any(not isinstance(row, dict) or "owner_id" in row or "device_id" in row
                for row in rows) for rows in tables.values()):
             raise ValueError("Invalid import rows")
+        _check_device_id(device_id)
         self.current_user()
         # One RPC means all tables commit or roll back together; never upsert over live data.
-        result = self._request("/rest/v1/rpc/learning_import_snapshot", {"p_tables": tables})
+        result = self._request("/rest/v1/rpc/learning_import_snapshot",
+                               {"p_tables": tables, "p_device_id": device_id})
         expected = {table: len(rows) for table, rows in tables.items()}
         if result != expected:
             raise CloudError("Import counts differ; check cloud state before retrying")
         return result
 
-    def sync_snapshot(self, tables: dict[str, list[dict]]) -> dict:
+    def sync_snapshot(self, tables: dict[str, list[dict]], device_id: str) -> dict:
         if set(tables) - set(TABLES):
             raise ValueError("Unsupported sync table")
-        if any(not isinstance(rows, list) or any(not isinstance(row, dict) or "owner_id" in row
+        if any(not isinstance(rows, list) or any(not isinstance(row, dict) or "owner_id" in row or "device_id" in row
                for row in rows) for rows in tables.values()):
             raise ValueError("Invalid sync rows")
+        _check_device_id(device_id)
         self.current_user()
-        result = self._request("/rest/v1/rpc/learning_sync_snapshot", {"p_tables": tables})
+        result = self._request("/rest/v1/rpc/learning_sync_snapshot",
+                               {"p_tables": tables, "p_device_id": device_id})
         expected = {table: len(rows) for table, rows in tables.items()}
         if result != expected:
             raise CloudError("Sync counts differ; check cloud state before retrying")

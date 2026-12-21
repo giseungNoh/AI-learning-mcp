@@ -169,12 +169,13 @@ def sync_sqlite_to_cloud(source: Path, *, store: CloudSessionStore | None = None
         return None
     snapshot = prepare_snapshot(source, include_private_evidence=include_private_evidence)
     repo = SupabaseRepository(settings)
-    counts = repo.sync_snapshot(snapshot["tables"])
+    device_id = get_or_create_device_id()
+    counts = repo.sync_snapshot(snapshot["tables"], device_id)
     device_synced = False
     try:
         roots = _collect_local_roots(source)
         device_synced = repo.upsert_device_and_roots(
-            get_or_create_device_id(),
+            device_id,
             socket.gethostname(),
             platform.system().lower(),
             roots,
@@ -290,7 +291,7 @@ def main() -> None:
                 result = {"authenticated": True, "schema_readable": True, "uploaded": False}
             else:
                 snapshot = load_snapshot(args.snapshot)
-                result = {"uploaded": True, "counts": repo.import_snapshot(snapshot["tables"])}
+                result = {"uploaded": True, "counts": repo.import_snapshot(snapshot["tables"], get_or_create_device_id())}
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except CloudError as err:
         code_tag = f" [{err.code}]" if err.code else ""

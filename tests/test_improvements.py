@@ -37,12 +37,12 @@ class FakeRepo:
         self.gh_conn = {"github_user_id": github_user_id, "account_login": account_login, "auth_type": auth_type}
         return self.gh_conn
 
-    def get_record(self, table: str, record_id: str):
+    def get_record(self, table: str, record_id: str, *, device_id=None):
         if table == "features" and record_id == "F-1":
             return {"id": "F-1", "title": "OAuth", "goal": "Add GitHub OAuth", "project_id": "P-1"}
         return None
 
-    def list_by_feature(self, table: str, feature_id: str, *, limit: int = 50):
+    def list_by_feature(self, table: str, feature_id: str, *, limit: int = 50, device_id=None):
         if table == "reviews":
             return [{"id": 1, "feature_id": feature_id, "summary": "OAuth done", "code_flow": "start -> callback"}]
         if table == "decisions":
