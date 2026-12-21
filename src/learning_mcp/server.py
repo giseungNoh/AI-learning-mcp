@@ -23,7 +23,10 @@ mcp = HighLevelMCPServer(
     instructions=(
         "Track developer learning by feature. Fetch compact manifests first, then request only needed evidence refs. "
         "Do not equate token volume with learning ownership. For every project-scoped call, pass the current host "
-        "workspace Git root explicitly; never reuse a configured default project."
+        "workspace Git root explicitly; never reuse a configured default project. "
+        "The learner reads these records in Korean: write every free-text field you pass (titles, goals, success "
+        "conditions, scopes, decisions, debugging notes, summaries, reviews) in Korean, even when the conversation "
+        "or the codebase is in English. Keep code identifiers, file paths, commands and error messages verbatim."
     ),
     log_level="WARNING",
 )
