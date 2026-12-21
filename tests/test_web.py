@@ -127,7 +127,7 @@ class WebTests(unittest.TestCase):
         self.repo.get_record.return_value = None
         self.assertEqual(self.client.get('/api/records/features/F-missing').status_code, 404)
 
-    def test_timeline_merges_kinds_newest_first_with_tags(self):
+    def test_timeline_merges_kinds_newest_first(self):
         self.login()
         rows = {
             'features': [
@@ -138,7 +138,7 @@ class WebTests(unittest.TestCase):
             'reviews': [
                 {'id': 1, 'device_id': 'dev-a', 'feature_id': 'F-1', 'summary': '요약', 'verified': 0,
                  'created_at': '2026-12-02T00:00:00Z',
-                 'study_meta_json': '{"tags": ["동적 계획법", "자막"], "concepts": [{"name": "무시"}]}'}],
+                 'study_meta_json': '{"concepts": [{"name": "개념"}]}'}],
             'decisions': [
                 {'id': 5, 'device_id': 'dev-b', 'feature_id': 'F-1', 'question': '어떤 저장소?',
                  'chosen_option': 'Supabase', 'created_at': '2026-12-04T00:00:00Z'}],
@@ -147,9 +147,8 @@ class WebTests(unittest.TestCase):
         items = self.client.get('/api/timeline').json()['items']
         self.assertEqual([(i['kind'], i['device_id']) for i in items],
                          [('decisions', 'dev-b'), ('features', 'dev-b'), ('reviews', 'dev-a'), ('features', 'dev-a')])
-        # Same feature id on two devices: tags and project follow the matching device only.
-        self.assertEqual(items[3]['tags'], ['동적 계획법', '자막'])
-        self.assertEqual(items[1]['tags'], [])
+        # Same feature id on two devices: the project follows the matching device only.
+        self.assertNotIn('tags', items[0])
         self.assertEqual(items[0]['project_name'], 'Beta')
         self.assertEqual(items[2]['title'], 'A 기능')
 

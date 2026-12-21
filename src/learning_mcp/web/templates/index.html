@@ -64,11 +64,10 @@
       <section id="record-section" class="content-section record-section" aria-labelledby="records-title">
         <div class="section-heading"><h2 id="records-title">최근 기록 <span id="record-count" class="count-badge"></span></h2><button id="record-reset" type="button" class="text-button" hidden>필터 지우기</button></div>
         <div class="filter-bar">
-          <input id="record-search" type="search" maxlength="100" placeholder="제목, 프로젝트, 태그로 검색" aria-label="기록 검색">
+          <input id="record-search" type="search" maxlength="100" placeholder="제목이나 프로젝트로 검색" aria-label="기록 검색">
           <select id="record-project" aria-label="프로젝트로 걸러 보기"><option value="">모든 프로젝트</option></select>
         </div>
         <div id="kind-chips" class="chip-row" role="group" aria-label="기록 종류로 걸러 보기"></div>
-        <div id="tag-chips" class="chip-row" role="group" aria-label="태그로 걸러 보기" hidden></div>
         <div id="record-rows" class="record-list"></div><p id="record-empty" class="empty-records" hidden>아직 기록이 없습니다.</p>
         <div class="pager"><button id="record-more" type="button" class="outline-button" hidden>더 보기</button></div>
       </section>

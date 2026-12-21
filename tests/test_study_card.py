@@ -45,13 +45,11 @@ class ReviewShapeTests(unittest.TestCase):
 
     def test_study_aids_are_kept_and_trimmed_not_rejected(self):
         result = validate_feature_review(self.review(
-            tags=["#동적 계획법", "동적 계획법", " 자막 ", 3, "x" * 80],
             key_changes=[{"file": "a.py", "what_changed": "w", "why": "y", "code": "\n  line()\n" + "z" * 5000},
                          {"what_changed": "파일 없음"}],
             concepts=[{"name": "DP", "intuition": "i", "explanation": "e", "example": "x", "pitfalls": "p",
                        "code_snippet": "\n  f()\n"}],
         ), set())
-        self.assertEqual(result["tags"], ["동적 계획법", "자막", "x" * 30])
         self.assertEqual(len(result["key_changes"]), 1)
         self.assertTrue(result["key_changes"][0]["code"].startswith("  line()"))
         self.assertEqual(len(result["key_changes"][0]["code"]), 3000)
@@ -60,7 +58,8 @@ class ReviewShapeTests(unittest.TestCase):
 
     def test_reviews_without_study_aids_still_validate(self):
         result = validate_feature_review(self.review(), set())
-        self.assertEqual((result["tags"], result["key_changes"]), ([], []))
+        self.assertEqual(result["key_changes"], [])
+        self.assertNotIn("tags", result)
 
 
 class ObsidianNoteTests(unittest.TestCase):

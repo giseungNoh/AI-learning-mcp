@@ -265,14 +265,14 @@ td a:hover { text-decoration: underline; }
 .record-row p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .record-row time { flex-shrink: 0; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
-/* ---------- Timeline filters, badges and tags ---------- */
+/* ---------- Timeline filters and badges ---------- */
 
 .count-badge { margin-left: 6px; font-size: 13px; font-weight: 600; letter-spacing: 0; color: var(--muted); }
 .filter-bar { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 .filter-bar input { flex: 1; min-width: 220px; }
 .chip-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 
-.chip, .tag {
+.chip {
   border: 1px solid var(--glass-edge);
   border-radius: 999px;
   background: var(--glass-soft);
@@ -281,13 +281,9 @@ td a:hover { text-decoration: underline; }
   color: #3a4654;
 }
 .chip { padding: 6px 13px; font-size: 13.5px; }
-.chip:hover, button.tag:hover { background: var(--glass-strong); }
+.chip:hover { background: var(--glass-strong); }
 .chip.active { background: var(--ink); border-color: var(--ink); color: #fff; }
-.chip-tag { color: var(--accent-ink); }
-.chip-tag.active, .tag.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 
-.tag-list { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 7px; }
-.tag { padding: 2px 9px; font-size: 12px; background: rgba(37, 171, 139, .13); border-color: rgba(18, 128, 106, .18); color: var(--accent-ink); }
 
 .kind-badge {
   flex-shrink: 0;

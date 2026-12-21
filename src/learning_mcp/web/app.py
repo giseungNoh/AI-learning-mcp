@@ -49,16 +49,6 @@ def _as_dict(value: Any) -> dict:
     return {}
 
 
-def _review_tags(review: dict) -> list[str]:
-    """Topic tags of a review; older reviews without tags fall back to their concept names."""
-    meta = _as_dict(review.get("study_meta_json"))
-    raw = meta.get("tags") if isinstance(meta.get("tags"), list) else []
-    if not raw:
-        concepts = meta.get("concepts") if isinstance(meta.get("concepts"), list) else []
-        raw = [c.get("name") for c in concepts[:4] if isinstance(c, dict)]
-    return list(dict.fromkeys(str(t).strip()[:30] for t in raw if isinstance(t, str) and t.strip()))[:6]
-
-
 def build_timeline(repo: Any) -> dict:
     """Every record kind merged into one newest-first list, so the page filters without refetching.
 
@@ -66,9 +56,6 @@ def build_timeline(repo: Any) -> dict:
     """
     rows = {kind: repo.list_records(kind, limit=100, recent=True) for kind in RECORD_TYPES}
     features = {(f.get("device_id"), f.get("id")): f for f in rows["features"]}
-    tags: dict[tuple, list[str]] = {}
-    for review in rows["reviews"]:  # newest first: the latest review of a feature wins
-        tags.setdefault((review.get("device_id"), review.get("feature_id")), _review_tags(review))
 
     def text(value: Any, limit: int = 160) -> str:
         return " ".join(str(value or "").split())[:limit]
@@ -85,7 +72,6 @@ def build_timeline(repo: Any) -> dict:
                 "feature_id": row.get("feature_id") if kind != "features" else row.get("id"),
                 "project_id": row.get("project_id") or feature.get("project_id"),
                 "project_name": row.get("project_name") or feature.get("project_name") or "",
-                "tags": tags.get(key, []),
                 "status": "",
             }
             if kind == "features":
@@ -108,8 +94,7 @@ def build_timeline(repo: Any) -> dict:
             else:
                 item |= {"title": text(row.get("canonical_name") or row.get("id")),
                          "detail": text(row.get("category") or row.get("concept_type")),
-                         "date": row.get("last_seen_at") or row.get("first_seen_at"),
-                         "tags": [text(row["category"], 30)] if row.get("category") else []}
+                         "date": row.get("last_seen_at") or row.get("first_seen_at")}
             items.append(item)
     items.sort(key=lambda item: str(item.get("date") or ""), reverse=True)
     return {"items": items[:TIMELINE_LIMIT]}

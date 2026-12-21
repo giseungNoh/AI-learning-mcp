@@ -1,5 +1,5 @@
 "use strict";
-/* Record timeline, filters, tags, study card and record detail.
+/* Record timeline, filters, study card and record detail.
    Loaded after app.js and uses its helpers: $, state, api, date, element, showNotice,
    parseMaybeJson, fieldLabel. */
 
@@ -26,7 +26,7 @@ const OWNERSHIP_LABELS = {
 };
 const EXTRA_LABELS = {
   study_meta_json: "학습 자료", before_after_flow: "변경 전 → 후", concepts: "핵심 개념", key_changes: "바뀐 코드",
-  tags: "태그", role_split: "역할 분리", user_decided: "내가 결정", ai_generated: "AI가 구현",
+  role_split: "역할 분리", user_decided: "내가 결정", ai_generated: "AI가 구현",
   user_refined: "내가 다듬음", unresolved_questions: "더 생각해 볼 질문", name: "이름", intuition: "한 줄 설명",
   explanation: "자세한 설명", example: "예시", pitfalls: "주의할 점", code_location: "코드 위치",
   code_snippet: "코드", known_lang_comparison: "아는 언어와 비교", label: "주도", confidence: "확신도",
@@ -38,11 +38,11 @@ const EXTRA_LABELS = {
   related_cs_concepts: "관련 CS 개념", concept: "개념", url: "주소", publisher: "출처", source_type: "자료 종류",
   topic_key: "주제", parent_concept_id: "상위 개념", snapshot_at: "스냅샷 시각", project_slug: "프로젝트 식별자",
 };
-const HIDDEN_KEYS = new Set(["owner_id", "device_id"]);
+const HIDDEN_KEYS = new Set(["owner_id", "device_id", "tags"]);
 const CODE_KEYS = new Set(["code", "code_snippet", "diff"]);
 const DATE_KEYS = /(_at|^review_date)$/;
 
-const timeline = { items: [], kinds: new Set(), tag: "", query: "", shown: 30 };
+const timeline = { items: [], kinds: new Set(), query: "", shown: 30 };
 
 /* ---------- Small helpers ---------- */
 
@@ -275,7 +275,6 @@ function renderStudyCard(card) {
   const to = (feature.end_commit || "").slice(0, 7);
   if (from) chips.append(badge(to && to !== from ? `커밋 ${from} → ${to}` : `커밋 ${from}`));
   if (feature.started_at) chips.append(badge(date(feature.started_at)));
-  for (const tag of meta.tags || []) chips.append(element("span", `#${tag}`, "tag"));
   wrap.append(chips);
 
   const overview = cardSection(wrap, "한눈에 보기");
@@ -442,12 +441,11 @@ async function openRecord(item) {
 
 /* ---------- Timeline and filters ---------- */
 
-function matches(item, { skipTag = false, skipKind = false } = {}) {
+function matches(item, { skipKind = false } = {}) {
   if (!skipKind && timeline.kinds.size && !timeline.kinds.has(item.kind)) return false;
   if (state.project && item.project_id !== state.project.id) return false;
-  if (!skipTag && timeline.tag && !item.tags.includes(timeline.tag)) return false;
   if (timeline.query) {
-    const haystack = [item.title, item.detail, item.project_name, ...item.tags].join(" ").toLowerCase();
+    const haystack = [item.title, item.detail, item.project_name].join(" ").toLowerCase();
     if (!timeline.query.toLowerCase().split(/\s+/).every(word => haystack.includes(word))) return false;
   }
   return true;
@@ -482,18 +480,6 @@ function renderFilters() {
     })));
   }
 
-  const tagCounts = new Map();
-  for (const item of timeline.items) {
-    if (!matches(item, { skipTag: true })) continue;
-    for (const tag of item.tags) tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
-  }
-  const top = [...tagCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "ko")).slice(0, 14).map(([tag]) => tag);
-  if (timeline.tag && !top.includes(timeline.tag)) top.unshift(timeline.tag);
-  const tags = $("tag-chips");
-  tags.replaceChildren(...top.map(tag => chip(`#${tag}`, timeline.tag === tag,
-    () => setFilter(() => { timeline.tag = timeline.tag === tag ? "" : tag; }), "chip chip-tag")));
-  tags.hidden = top.length === 0;
-
   const projects = new Map();
   for (const item of timeline.items) {
     if (item.project_id) projects.set(item.project_id, item.project_name || projects.get(item.project_id) || item.project_id);
@@ -521,13 +507,6 @@ function timelineRow(item) {
   text.append(title);
   const facts = [item.project_name, STATUS_LABELS[item.status], item.kind === "features" ? "" : item.detail].filter(Boolean);
   if (facts.length) text.append(element("p", facts.join(" · ")));
-  if (item.tags.length) {
-    const tags = element("div", undefined, "tag-list");
-    for (const tag of item.tags) {
-      tags.append(chip(`#${tag}`, timeline.tag === tag, () => setFilter(() => { timeline.tag = tag; }), "tag"));
-    }
-    text.append(tags);
-  }
   const stamp = element("time", date(item.date));
   if (item.date) stamp.dateTime = item.date;
   row.append(kind, text, stamp);
@@ -542,7 +521,7 @@ function renderTimeline() {
   $("record-empty").hidden = visible.length !== 0;
   $("record-empty").textContent = timeline.items.length ? "조건에 맞는 기록이 없습니다. 필터를 줄여 보세요." : "아직 기록이 없습니다.";
   $("record-more").hidden = visible.length <= timeline.shown;
-  const filtered = timeline.kinds.size || timeline.tag || timeline.query || state.project;
+  const filtered = timeline.kinds.size || timeline.query || state.project;
   $("record-reset").hidden = !filtered;
 }
 
@@ -551,7 +530,7 @@ async function loadRecords() {
   const epoch = ++state.epoch;
   const data = await api("/api/timeline");
   if (epoch !== state.epoch || !state.user) return;
-  timeline.items = data.items.map(item => ({ ...item, tags: Array.isArray(item.tags) ? item.tags : [] }));
+  timeline.items = data.items;
   timeline.shown = 30;
   renderTimeline();
 }
@@ -564,7 +543,6 @@ $("record-project").addEventListener("change", event => setFilter(() => {
 $("record-more").addEventListener("click", () => { timeline.shown += 30; renderTimeline(); });
 $("record-reset").addEventListener("click", () => setFilter(() => {
   timeline.kinds.clear();
-  timeline.tag = "";
   timeline.query = "";
   state.project = null;
   $("record-search").value = "";

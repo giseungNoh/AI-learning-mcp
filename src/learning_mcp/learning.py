@@ -37,14 +37,13 @@ Return JSON with:
   - code_location: file and function where it appears.
   - code_snippet: the lines from code_changes that show the concept, verbatim, at most 20 lines; empty string if none.
   - known_lang_comparison: compare with Swift or a general concept when it helps; otherwise empty string.
-- tags: 3 to 6 short topic tags for filtering (technology, concept or area, e.g. "동적 계획법", "자막", "textarea"). No sentence, no '#'.
 - role_split: {user_decided: [decisions/designs made by the human], ai_generated: [implementation delegated to AI], user_refined: [defects or edge cases the human caught or refined]}.
 - unresolved_questions: open questions or edge cases worth revisiting later.
 - ownership (requirements, architecture, implementation, debugging, testing; each {label, confidence, reason, evidence_refs}).
 - alternatives, weaknesses, next_topics.
 Ownership labels: human-led, shared, ai-led-verified, ai-led-unverified. Do not infer ownership from token counts. Never invent events not present in the evidence.
 Writing rules: put evidence refs only in evidence_refs arrays, never inside prose such as "[event:7]". Do not fill summary, flows or concepts with remarks about missing evidence; state what the evidence shows, and list gaps once under weaknesses. Cite only supplied refs.
-Limits (the whole answer is rejected if one is broken): every ownership confidence is a number from 0 to 1 and its reason is at most 1000 characters; summary and code_flow are nonempty and at most 4000 characters each; next_topics has at most 3 items of at most 200 characters; weaknesses items are at most 200 characters; alternatives items are at most 500 characters; each evidence_refs has at most 20 refs. key_changes has at most 6 items and each code is at most 3000 characters; concepts has at most 6 items, each explanation at most 2500 characters and each code_snippet at most 2000 characters; tags has at most 6 items of at most 30 characters.
+Limits (the whole answer is rejected if one is broken): every ownership confidence is a number from 0 to 1 and its reason is at most 1000 characters; summary and code_flow are nonempty and at most 4000 characters each; next_topics has at most 3 items of at most 200 characters; weaknesses items are at most 200 characters; alternatives items are at most 500 characters; each evidence_refs has at most 20 refs. key_changes has at most 6 items and each code is at most 3000 characters; concepts has at most 6 items, each explanation at most 2500 characters and each code_snippet at most 2000 characters.
 Language: write every natural-language string value in Korean, because the developer studies these records in Korean. Keep JSON keys, code identifiers, file paths, commands, error messages, canonical_id values, evidence refs and ownership labels exactly as they are."""
 
 

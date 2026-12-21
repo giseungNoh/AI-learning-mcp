@@ -46,7 +46,7 @@ FEATURE_JSON_SCHEMA = {"type": "object", "properties": {
     "key_changes": {"type": "array", "items": {"type": "object", "properties": {
         "file": _STR, "what_changed": _STR, "why": _STR, "code": _STR},
         "required": ["file", "what_changed", "why", "code"]}},
-    "tags": _STR_LIST,
+
     "role_split": {"type": "object", "properties": {
         "user_decided": _STR_LIST, "ai_generated": _STR_LIST, "user_refined": _STR_LIST}},
     "unresolved_questions": _STR_LIST,
@@ -193,15 +193,11 @@ def validate_feature_review(value: dict[str, Any], allowed_refs: set[str]) -> di
         "code": str(item.get("code") or "").strip("\n")[:3000],
     } for item in raw_changes[:6]
         if isinstance(item, dict) and isinstance(item.get("file"), str) and item["file"].strip()]
-    raw_tags = value.get("tags") if isinstance(value.get("tags"), list) else []
-    tags = list(dict.fromkeys(
-        x.strip().lstrip("#").strip()[:30] for x in raw_tags if isinstance(x, str) and x.strip("# \t")))[:6]
     return {"summary": _string(value.get("summary"), "summary"),
             "code_flow": _string(value.get("code_flow"), "code_flow"),
             "before_after_flow": before_after,
             "concepts": concepts_out,
             "key_changes": key_changes,
-            "tags": tags,
             "role_split": role_split,
             "unresolved_questions": unresolved,
             "ownership": normalized,
