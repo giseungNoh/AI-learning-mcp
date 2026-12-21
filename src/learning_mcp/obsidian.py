@@ -77,6 +77,79 @@ def _format_key_changes(study_meta: dict[str, Any]) -> list[str]:
     return ["## 바뀐 코드", "", *lines] if lines else []
 
 
+_OWNERSHIP_AREAS = {"requirements": "요구사항", "architecture": "설계", "implementation": "구현",
+                    "debugging": "디버깅", "testing": "테스트"}
+_OWNERSHIP_LABELS = {"human-led": "내가 주도", "shared": "함께 진행", "ai-led-verified": "AI 주도 · 내가 검증",
+                     "ai-led-unverified": "AI 주도 · 미검증"}
+
+
+def _cell(text: Any) -> str:
+    return " ".join(str(text or "").split()).replace("|", "\\|")
+
+
+def _format_ownership_row(area: str, value: Any) -> str:
+    entry = value if isinstance(value, dict) else {"label": value}
+    label = _OWNERSHIP_LABELS.get(str(entry.get("label")), str(entry.get("label") or "—"))
+    confidence = entry.get("confidence")
+    percent = f"{round(float(confidence) * 100)}%" if isinstance(confidence, (int, float)) else "—"
+    return f"| {_OWNERSHIP_AREAS.get(area, area)} | {label} | {percent} | {_cell(entry.get('reason'))} |"
+
+
+def _format_before_after(flow: str) -> list[str]:
+    """'이전: ... 이후: ...' becomes two callouts; any other shape stays a paragraph."""
+    match = re.search(r"이전\s*:\s*(.*?)(?:→\s*)?이후\s*:\s*(.*)", flow, flags=re.S)
+    if not match:
+        return [flow, ""] if flow else []
+    before, after = (" ".join(part.split()) for part in match.groups())
+    return [f"> [!failure] 이전", f"> {before}", "", f"> [!success] 이후", f"> {after}", ""]
+
+
+def _format_concept_section(concept: dict[str, Any]) -> list[str]:
+    """One concept as its own heading: definition, explanation, example, code, pitfalls."""
+    location = str(concept.get("code_location") or "").strip()
+    lines = [f"### {str(concept['name']).strip()}", ""]
+    intuition = str(concept.get("intuition") or "").strip()
+    if intuition:
+        lines.extend([f"> [!tip] 한 줄 설명", f"> {' '.join(intuition.split())}", ""])
+    for label, key in (("자세히", "explanation"), ("예시", "example")):
+        text = str(concept.get(key) or "").strip()
+        if text:
+            lines.extend([f"**{label}**", "", text, ""])
+    snippet = str(concept.get("code_snippet") or "").strip("\n")
+    if snippet:
+        lines.extend([f"**이 코드에서** — `{location}`" if location else "**이 코드에서**", "",
+                      *_fenced(snippet, location), ""])
+    elif location:
+        lines.extend([f"**코드 위치**: `{location}`", ""])
+    for label, key in (("주의할 점", "pitfalls"), ("아는 언어와 비교", "known_lang_comparison")):
+        text = str(concept.get(key) or "").strip()
+        if text:
+            lines.extend([f"**{label}**: {text}", ""])
+    return lines
+
+
+def _format_next_topics(topics: list[str], sources: list[dict[str, Any]]) -> list[str]:
+    """Next topics with the official sources found for each; unmatched sources are listed after."""
+    def link(item: dict[str, Any]) -> str:
+        return f"[{item['title']}]({item['url']}) — {item['publisher']}: {item['reason']}"
+
+    lines: list[str] = []
+    used: set[int] = set()
+    if topics:
+        lines.extend(["## 다음에 공부할 것", ""])
+        for index, topic in enumerate(topics):
+            lines.append(f"- {topic}")
+            for position, item in enumerate(sources):
+                if item.get("topic_key") == f"next-topic:{index}":
+                    used.add(position)
+                    lines.append(f"  - {link(item)}")
+        lines.append("")
+    rest = [item for position, item in enumerate(sources) if position not in used]
+    if rest:
+        lines.extend(["## 참고한 공식 자료", "", *[f"- {link(item)}" for item in rest], ""])
+    return lines
+
+
 def render_review(feature: dict[str, Any], review: dict[str, Any], token_usage: dict[str, int]) -> str:
     """
     기능(feature) 정보, 회고 리뷰(review), 토큰 사용량(token_usage)을 Obsidian 마크다운 텍스트로 렌더링합니다.
@@ -112,77 +185,61 @@ def render_review(feature: dict[str, Any], review: dict[str, Any], token_usage: 
         lines.append(f"  {key}: {json.dumps(label, ensure_ascii=False)}")
     lines.extend(["ownership:"])
     for key, value in ownership.items():
-        lines.append(f"  {key}: {value}")
+        # Labels only: the reasons live in the table below, not in the frontmatter.
+        lines.append(f"  {key}: {value.get('label') if isinstance(value, dict) else value}")
     lines.extend(
         [
             "---",
             "",
             f"# {feature['id']} — {feature['title']}",
             "",
-            "## 요청한 기능",
+            # Same order as the web study card, so the note reads the same in both places.
+            "## 한눈에 보기",
             "",
-            feature["goal"],
-            "",
-            "## 내가 맡기로 한 판단 범위",
-            "",
-            *[f"- {item}" for item in feature["user_owned_scope"]],
-            "",
-            "## 리뷰 요약",
+            f"**목표**: {feature['goal']}",
             "",
             review["summary"],
             "",
-            "## 코드 실행 흐름",
+            *(
+                ["**완료 조건**", "", *[f"- {item}" for item in feature["success_conditions"]], ""]
+                if feature.get("success_conditions") else []
+            ),
+            "## 무엇이 어떻게 바뀌었나",
             "",
-            *([before_after, ""] if before_after else []),
+            *_format_before_after(before_after),
+            "### 실행 흐름",
+            "",
             review["code_flow"],
             "",
             *_format_key_changes(study_meta),
-            "## 이번 커밋의 핵심 개념",
+            "## 알아야 할 개념",
             "",
             *(
-                [_format_concept_bullet(c) for c in concepts if isinstance(c, dict) and c.get("name")]
-                or ["- 추출된 개념 없음"]
+                [line for c in concepts if isinstance(c, dict) and c.get("name") for line in _format_concept_section(c)]
+                or ["- 추출된 개념 없음", ""]
             ),
-            "",
-            "## 역할 분리 (나 vs AI)",
+            "## 누가 무엇을 했나",
             "",
             f"- **내가 설계·결정**: {', '.join(role_split.get('user_decided') or feature['user_owned_scope']) or '기록 없음'}",
-            f"- **AI에게 위임**: {', '.join(role_split.get('ai_generated') or feature['ai_allowed_scope']) or '기록 없음'}",
+            f"- **AI에게 맡김**: {', '.join(role_split.get('ai_generated') or feature['ai_allowed_scope']) or '기록 없음'}",
             *(
-                [f"- **내가 검수·수정한 결함**: {', '.join(role_split['user_refined'])}"]
+                [f"- **내가 검수·수정**: {', '.join(role_split['user_refined'])}"]
                 if role_split.get("user_refined") else []
             ),
             "",
-            "## 기여도 판정",
+            "| 영역 | 누가 주도했나 | 확신도 | 그렇게 본 이유 |",
+            "|---|---|---:|---|",
+            *[_format_ownership_row(key, value) for key, value in ownership.items()],
             "",
-            "| 영역 | 판정 |",
-            "|---|---|",
-            *[f"| {key} | {value['label'] if isinstance(value, dict) else value} |" for key, value in ownership.items()],
-            "",
-            "## 다른 기술과 대안",
-            "",
-            *[f"- {item}" for item in review["alternatives"]],
-            "",
-            "## 반복 약점",
-            "",
-            *[f"- {item}" for item in review["weaknesses"]],
-            "",
-            "## 다음 학습 주제",
-            "",
-            *[f"- {item}" for item in review["next_topics"]],
-            "",
+            *(["## 검토한 대안", "", *[f"- {item}" for item in review["alternatives"]], ""]
+              if review["alternatives"] else []),
+            *(["## 아직 부족한 부분", "", *[f"- {item}" for item in review["weaknesses"]], ""]
+              if review["weaknesses"] else []),
+            *_format_next_topics(review["next_topics"], review.get("official_sources", [])),
             *(
-                ["## 더 파볼 질문 (미해결)", "", *[f"- {q}" for q in unresolved], ""]
+                ["## 더 생각해 볼 질문", "", *[f"- {q}" for q in unresolved], ""]
                 if unresolved else []
             ),
-            "## 공식 문서",
-            "",
-            *(
-                [f"- [{item['title']}]({item['url']}) — {item['publisher']}: {item['reason']}"
-                 for item in review.get("official_sources", [])]
-                or ["- 검색으로 확인된 공식 문서 없음"]
-            ),
-            "",
             "## 토큰 사용량",
             "",
             "| 항목 | 토큰 |",
@@ -321,6 +378,7 @@ def render_book_evidence_bundle(
             or [f"| current | `{(feature.get('end_commit') or feature.get('baseline_commit') or '')[:10]}` | - | {review_path or feature['id']} |"]
         ),
         "",
+        *_format_key_changes(study_meta),
         "## 기술 결정과 대안",
         "",
         *(

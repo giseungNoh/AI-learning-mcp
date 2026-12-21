@@ -57,6 +57,30 @@ def slugify(value: str) -> str:
     return slug or "project"
 
 
+def project_slug(name: str, root: Path) -> str:
+    """Folder name for a project's notes.
+
+    A name with no ASCII letters (e.g. Korean) used to collapse to "project", so unrelated
+    projects shared one vault folder. Fall back to the Git remote's repository name, then to
+    the name itself with its own letters kept.
+    """
+    ascii_slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    if ascii_slug:
+        return ascii_slug
+    from .obsidian import _filename_slug
+    from .projects import repository_key
+    try:
+        _, remote = repository_key(root)
+    except (OSError, RuntimeError, ValueError):
+        remote = None
+    if remote:
+        repo = re.sub(r"\.git$", "", str(remote).rstrip("/")).rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+        repo_slug = re.sub(r"[^a-z0-9]+", "-", repo.lower()).strip("-")
+        if repo_slug:
+            return repo_slug
+    return _filename_slug(name) if name.strip() else "project"
+
+
 def _row_dict(row: Any) -> dict[str, Any]:
     """SQLite Row 객체를 딕셔너리로 변환합니다."""
     return dict(row) if row is not None else {}
@@ -220,7 +244,7 @@ class LearningService:
                 (
                     feature_id,
                     name,
-                    slugify(name),
+                    project_slug(name, root),
                     str(root),
                     title,
                     goal,
@@ -1079,6 +1103,43 @@ class LearningService:
             "book_evidence_path": book_evidence_path,
             "content_hash": digest,
         }
+
+    def reexport_reviews(self, feature_id: str | None = None) -> dict[str, Any]:
+        """Rewrite the Obsidian note and book-evidence bundle of each feature's latest review.
+
+        Used after the note layout changes, or after a project's folder is renamed. Text the
+        user wrote outside the generated block of a note is kept by export_review.
+        """
+        if not self.settings.obsidian_vault:
+            raise ValueError("no Obsidian vault is configured")
+        with self.db.connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM reviews WHERE id IN (SELECT MAX(id) FROM reviews GROUP BY feature_id)"
+                + (" AND feature_id = ?" if feature_id else "") + " ORDER BY id",
+                (feature_id,) if feature_id else (),
+            ).fetchall()
+        exported = []
+        for row in rows:
+            feature = self._feature(row["feature_id"])
+            review = {
+                "summary": row["summary"],
+                "code_flow": row["code_flow"],
+                "ownership": loads(row["ownership_json"], {}),
+                "alternatives": loads(row["alternatives_json"], []),
+                "weaknesses": loads(row["weaknesses_json"], []),
+                "next_topics": loads(row["next_topics_json"], []),
+                "verified": bool(row["verified"]),
+                "official_sources": loads(row["official_sources_json"], []),
+                "study_meta": loads(row["study_meta_json"], {}),
+            }
+            token_totals, _ = self._token_totals(feature["id"])
+            path, _ = export_review(self.settings.obsidian_vault, feature,
+                                    render_review(feature, review, token_totals), self.settings.obsidian_base_dir)
+            bundle = self._export_feature_book_evidence(feature, review, review_path=path)
+            with self.db.connect() as connection:
+                connection.execute("UPDATE reviews SET obsidian_path=? WHERE feature_id=?", (path, feature["id"]))
+            exported.append({"feature_id": feature["id"], "obsidian_path": path, "book_evidence_path": bundle})
+        return {"exported": exported}
 
     def _export_feature_book_evidence(
         self,

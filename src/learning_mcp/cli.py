@@ -47,6 +47,8 @@ def main() -> None:
     install_worker = sub.add_parser("install-worker-autostart", help="Install and load the macOS worker LaunchAgent")
     install_worker.add_argument("--no-load", action="store_true", help="plist만 설치하고 즉시 시작하지 않음")
 
+    reexport = sub.add_parser("reexport-reviews", help="Rewrite Obsidian review notes with the current layout")
+    reexport.add_argument("--feature-id", default=None)
     export_book = sub.add_parser("export-book-evidence", help="Export Obsidian book-evidence bundles for /write-book")
     export_book.add_argument("--project", help="특정 프로젝트 슬러그만 내보내기 (생략 시 전체)")
 
@@ -71,6 +73,8 @@ def main() -> None:
     elif args.command == "install-worker-autostart":
         from .autostart import install_worker_launch_agent
         _print(install_worker_launch_agent(service.settings, load=not args.no_load))
+    elif args.command == "reexport-reviews":
+        _print(service.reexport_reviews(args.feature_id))
     elif args.command == "export-book-evidence":
         _print(service.export_book_evidence(project_slug=args.project))
 
