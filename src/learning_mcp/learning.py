@@ -22,17 +22,29 @@ from AI-authored text or token counts. Use empty arrays when evidence is insuffi
 Limits (the whole answer is rejected if one is broken): every confidence is a number from 0 to 1; decision titles and concept names are at most 200 characters; canonical_id is lowercase like dev.some-topic or cs.some-topic and at most 120 characters; each array has at most 30 items and each evidence_refs at most 20.
 Language: write every natural-language string value in Korean, because the developer studies these records in Korean. Keep JSON keys, code identifiers, file paths, commands, error messages, canonical_id values, evidence refs and ownership labels exactly as they are."""
 
-FEATURE_PROMPT = """Review this completed feature using only supplied evidence so the developer can study it and later turn it into an Obsidian study book. Return JSON with:
-- summary: concise overview of what changed and why;
-- before_after_flow: concrete Before (problem/previous state) -> After (new data & control flow with key file/symbol names);
-- code_flow: step-by-step execution trace referencing actual files/symbols from the evidence;
-- concepts: array of key technical/CS concepts appearing in this commit [{name, intuition, code_location, known_lang_comparison (compare with Swift/general concept when helpful)}];
-- role_split: {user_decided: [decisions/designs made by human], ai_generated: [implementation delegated to AI], user_refined: [defects/edge cases caught or refined by human]};
-- unresolved_questions: array of open questions or edge cases worth revisiting later;
-- ownership (requirements, architecture, implementation, debugging, testing; each {label, confidence, reason, evidence_refs});
+FEATURE_PROMPT = """You are writing a study card for a developer who wants to learn from a feature they just finished, and later turn it into an Obsidian study book. Assume the reader is a junior developer who has NOT seen the code and does not know the CS terms: explain so that anyone can follow. Use only the supplied evidence. `code_changes` holds the real diff of this feature.
+
+Return JSON with:
+- summary: 3 to 6 plain sentences. What problem existed, what was changed, and what the result is. No jargon without a short explanation in the same sentence.
+- before_after_flow: write "이전: ..." then "이후: ..." as two short paragraphs. Describe behaviour a user or caller would notice, then the new data and control flow with the key file and function names.
+- code_flow: numbered steps, one per line ("1. ...", "2. ..."), tracing what happens at runtime through the actual files and functions in code_changes.
+- key_changes: the 2 to 6 most important code changes, as [{file, what_changed, why, code}]. `code` is copied verbatim from code_changes: the changed lines with enough surrounding lines to read on their own, without the leading +/- diff markers, at most 30 lines. Never write code that is not in code_changes. If code_changes is empty, return [].
+- concepts: the 3 to 6 technical or CS concepts needed to understand this change, as [{name, intuition, explanation, example, pitfalls, code_location, code_snippet, known_lang_comparison}].
+  - intuition: one sentence, everyday wording.
+  - explanation: 4 to 8 sentences teaching the concept from zero: what it is, what problem it solves, how it works step by step, and why it was the right tool here. Define every term you use.
+  - example: a tiny worked example with concrete values (input, steps, output), independent of this project.
+  - pitfalls: common mistakes or limits to watch for.
+  - code_location: file and function where it appears.
+  - code_snippet: the lines from code_changes that show the concept, verbatim, at most 20 lines; empty string if none.
+  - known_lang_comparison: compare with Swift or a general concept when it helps; otherwise empty string.
+- tags: 3 to 6 short topic tags for filtering (technology, concept or area, e.g. "동적 계획법", "자막", "textarea"). No sentence, no '#'.
+- role_split: {user_decided: [decisions/designs made by the human], ai_generated: [implementation delegated to AI], user_refined: [defects or edge cases the human caught or refined]}.
+- unresolved_questions: open questions or edge cases worth revisiting later.
+- ownership (requirements, architecture, implementation, debugging, testing; each {label, confidence, reason, evidence_refs}).
 - alternatives, weaknesses, next_topics.
-Ownership labels: human-led, shared, ai-led-verified, ai-led-unverified. Do not infer ownership from token counts. Cite only supplied refs. Never invent events not present in the evidence.
-Limits (the whole answer is rejected if one is broken): every ownership confidence is a number from 0 to 1 and its reason is at most 1000 characters; summary and code_flow are nonempty and at most 4000 characters each; next_topics has at most 3 items of at most 200 characters; weaknesses items are at most 200 characters; alternatives items are at most 500 characters; each evidence_refs has at most 20 refs.
+Ownership labels: human-led, shared, ai-led-verified, ai-led-unverified. Do not infer ownership from token counts. Never invent events not present in the evidence.
+Writing rules: put evidence refs only in evidence_refs arrays, never inside prose such as "[event:7]". Do not fill summary, flows or concepts with remarks about missing evidence; state what the evidence shows, and list gaps once under weaknesses. Cite only supplied refs.
+Limits (the whole answer is rejected if one is broken): every ownership confidence is a number from 0 to 1 and its reason is at most 1000 characters; summary and code_flow are nonempty and at most 4000 characters each; next_topics has at most 3 items of at most 200 characters; weaknesses items are at most 200 characters; alternatives items are at most 500 characters; each evidence_refs has at most 20 refs. key_changes has at most 6 items and each code is at most 3000 characters; concepts has at most 6 items, each explanation at most 2500 characters and each code_snippet at most 2000 characters; tags has at most 6 items of at most 30 characters.
 Language: write every natural-language string value in Korean, because the developer studies these records in Korean. Keep JSON keys, code identifiers, file paths, commands, error messages, canonical_id values, evidence refs and ownership labels exactly as they are."""
 
 
@@ -118,6 +130,62 @@ def daily_packet(db: Database, project_id: str, review_date: str) -> tuple[dict[
     return redact(packet), refs
 
 
+# Diff evidence handed to the reviewer, most specific first. The working tree may also hold
+# unrelated edits, so the committed feature diff wins when it exists.
+_DIFF_SUMMARIES = ("git:feature-diff", "git:staged-final", "git:working-final")
+_MAX_FILE_DIFF = 6000
+_MAX_TOTAL_DIFF = 36000
+
+
+_DATA_SUFFIXES = (".json", ".lock", ".csv", ".tsv", ".svg", ".map", ".min.js", ".snap", ".txt", ".gitignore")
+
+
+def _code_changes(rows: list[Any], root: Path | None, mentions: str = "") -> list[dict[str, str]]:
+    """Split stored diffs into per-file chunks for the reviewer.
+
+    Ignored and binary files are dropped. Files the feature's own records mention come first,
+    then source files, then data and config files, until the size budget is spent.
+    """
+    by_summary = {row["summary"]: row for row in rows if row["kind"] == "git-snapshot"}
+    candidates: list[tuple[int, int, dict[str, str]]] = []
+    seen: set[str] = set()
+    for summary in _DIFF_SUMMARIES:
+        row = by_summary.get(summary)
+        if row is None or not row["content"]:
+            continue
+        ref = row["source_ref"] or f"evidence:{row['id']}"
+        for chunk in ("\n" + row["content"]).split("\ndiff --git ")[1:]:
+            header, _, body = chunk.partition("\n")
+            path = header.rsplit(" b/", 1)[-1].strip()
+            if not path or path in seen or ignored(path, root):
+                continue
+            if "GIT binary patch" in body or "Binary files " in body:
+                continue
+            start = body.find("@@")
+            if start < 0:
+                continue
+            seen.add(path)
+            text = body[start:]
+            if len(text) > _MAX_FILE_DIFF:
+                text = text[:_MAX_FILE_DIFF] + "\n... (diff truncated)"
+            name = path.rsplit("/", 1)[-1]
+            if path in mentions or name in mentions:
+                rank = 0
+            elif path.lower().endswith(_DATA_SUFFIXES):
+                rank = 2
+            else:
+                rank = 1
+            candidates.append((rank, len(candidates), {"ref": ref, "file": path, "diff": text}))
+    changes: list[dict[str, str]] = []
+    total = 0
+    for _, _, item in sorted(candidates, key=lambda entry: entry[:2]):
+        if total + len(item["diff"]) > _MAX_TOTAL_DIFF:
+            continue
+        total += len(item["diff"])
+        changes.append(item)
+    return changes
+
+
 def feature_packet(db: Database, feature_id: str) -> tuple[dict[str, Any], set[str]]:
     with db.connect() as connection:
         feature = connection.execute("SELECT id, title, goal, baseline_commit, end_commit, project_id "
@@ -163,8 +231,13 @@ def feature_packet(db: Database, feature_id: str) -> tuple[dict[str, Any], set[s
         ref = f"event:{row['id']}"
         refs.add(ref)
         event_items.append({"ref": ref, "type": row["event_type"], "payload": row["payload_json"][:1000]})
+    mentions = " ".join([feature["title"], feature["goal"], *(item["payload"] for item in event_items),
+                         *(str(item.get("reason", "")) for item in decision_items)])
+    code_changes = _code_changes(evidence, root, mentions)
+    refs.update(item["ref"] for item in code_changes)
     return redact({"feature": dict(feature), "decisions": decision_items,
-                   "debugging": debug_items, "events": event_items, "evidence": items}), refs
+                   "debugging": debug_items, "events": event_items, "evidence": items,
+                   "code_changes": code_changes}), refs
 
 
 def store_daily(db: Database, project_id: str, review_date: str,

@@ -37,7 +37,44 @@ def _format_concept_bullet(concept: dict[str, Any]) -> str:
     cmp_text = str(concept.get("known_lang_comparison") or "").strip()
     loc_part = f" (`{loc}`)" if loc else ""
     cmp_part = f" _(비교: {cmp_text})_" if cmp_text else ""
-    return f"- **{name}**{loc_part}: {intuition}{cmp_part}"
+    lines = [f"- **{name}**{loc_part}: {intuition}{cmp_part}"]
+    # Older reviews only have the one-line intuition; newer ones teach the concept in full.
+    for label, key in (("자세히", "explanation"), ("예시", "example"), ("주의할 점", "pitfalls")):
+        text = str(concept.get(key) or "").strip()
+        if text:
+            lines.append(f"  - {label}: " + text.replace("\n", "\n    "))
+    snippet = str(concept.get("code_snippet") or "").strip("\n")
+    if snippet:
+        lines.extend(_fenced(snippet, loc, indent="  "))
+    return "\n".join(lines)
+
+
+def _fenced(code: str, path: str = "", indent: str = "") -> list[str]:
+    """A fenced code block; the fence grows past any backtick run inside the code."""
+    fence = "```"
+    while fence in code:
+        fence += "`"
+    suffix = path.rsplit(".", 1)[-1].split()[0] if "." in path else ""
+    language = {"py": "python", "js": "javascript", "ts": "typescript", "tsx": "tsx", "swift": "swift",
+                "css": "css", "html": "html", "sql": "sql", "sh": "bash", "json": "json"}.get(suffix, "")
+    return [f"{indent}{fence}{language}", *(indent + line for line in code.splitlines()), f"{indent}{fence}"]
+
+
+def _format_key_changes(study_meta: dict[str, Any]) -> list[str]:
+    changes = study_meta.get("key_changes") if isinstance(study_meta.get("key_changes"), list) else []
+    lines: list[str] = []
+    for item in changes:
+        if not isinstance(item, dict) or not str(item.get("file") or "").strip():
+            continue
+        file = str(item["file"]).strip()
+        lines.extend([f"### `{file}`", ""])
+        if item.get("what_changed"):
+            lines.extend([str(item["what_changed"]).strip(), ""])
+        if item.get("why"):
+            lines.extend([f"왜: {str(item['why']).strip()}", ""])
+        if item.get("code"):
+            lines.extend([*_fenced(str(item["code"]).strip("\n"), file), ""])
+    return ["## 바뀐 코드", "", *lines] if lines else []
 
 
 def render_review(feature: dict[str, Any], review: dict[str, Any], token_usage: dict[str, int]) -> str:
@@ -99,6 +136,7 @@ def render_review(feature: dict[str, Any], review: dict[str, Any], token_usage: 
             *([before_after, ""] if before_after else []),
             review["code_flow"],
             "",
+            *_format_key_changes(study_meta),
             "## 이번 커밋의 핵심 개념",
             "",
             *(

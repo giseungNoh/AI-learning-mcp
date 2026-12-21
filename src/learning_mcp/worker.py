@@ -84,6 +84,8 @@ def run_once(service: LearningService) -> bool:
                 study_meta={
                     "before_after_flow": review.get("before_after_flow", ""),
                     "concepts": review.get("concepts", []),
+                    "key_changes": review.get("key_changes", []),
+                    "tags": review.get("tags", []),
                     "role_split": review.get("role_split", {}),
                     "unresolved_questions": review.get("unresolved_questions", []),
                 },
