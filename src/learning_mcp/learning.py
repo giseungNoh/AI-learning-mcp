@@ -19,6 +19,7 @@ why_it_appeared or connection_to_today, related_concepts, evidence_refs}),
 weaknesses (array of {concept, reason, confidence, evidence_refs}),
 review_candidates (array of strings). Cite only supplied refs. Do not infer a user weakness
 from AI-authored text or token counts. Use empty arrays when evidence is insufficient.
+Limits (the whole answer is rejected if one is broken): every confidence is a number from 0 to 1; decision titles and concept names are at most 200 characters; canonical_id is lowercase like dev.some-topic or cs.some-topic and at most 120 characters; each array has at most 30 items and each evidence_refs at most 20.
 Language: write every natural-language string value in Korean, because the developer studies these records in Korean. Keep JSON keys, code identifiers, file paths, commands, error messages, canonical_id values, evidence refs and ownership labels exactly as they are."""
 
 FEATURE_PROMPT = """Review this completed feature using only supplied evidence so the developer can study it and later turn it into an Obsidian study book. Return JSON with:
@@ -31,6 +32,7 @@ FEATURE_PROMPT = """Review this completed feature using only supplied evidence s
 - ownership (requirements, architecture, implementation, debugging, testing; each {label, confidence, reason, evidence_refs});
 - alternatives, weaknesses, next_topics.
 Ownership labels: human-led, shared, ai-led-verified, ai-led-unverified. Do not infer ownership from token counts. Cite only supplied refs. Never invent events not present in the evidence.
+Limits (the whole answer is rejected if one is broken): every ownership confidence is a number from 0 to 1 and its reason is at most 1000 characters; summary and code_flow are nonempty and at most 4000 characters each; next_topics has at most 3 items of at most 200 characters; weaknesses items are at most 200 characters; alternatives items are at most 500 characters; each evidence_refs has at most 20 refs.
 Language: write every natural-language string value in Korean, because the developer studies these records in Korean. Keep JSON keys, code identifiers, file paths, commands, error messages, canonical_id values, evidence refs and ownership labels exactly as they are."""
 
 
