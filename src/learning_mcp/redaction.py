@@ -27,7 +27,12 @@ def ignored(path: str, root: Path | None = None) -> bool:
         if config.is_file():
             rules.extend(line.strip() for line in config.read_text(encoding="utf-8").splitlines()
                          if line.strip() and not line.lstrip().startswith("#"))
-    normalized = path.replace("\\", "/").lstrip("./")
+    normalized = path.replace("\\", "/")
+    # Drop a leading "./" only. lstrip("./") also ate the dot of ".env", so a root-level
+    # .env was never matched by the ".env" rule.
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    normalized = normalized.lstrip("/")
     return any(fnmatch.fnmatch(normalized, pattern) or
                fnmatch.fnmatch(normalized.split("/")[-1], pattern) for pattern in rules)
 

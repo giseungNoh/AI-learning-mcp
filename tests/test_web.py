@@ -127,6 +127,31 @@ class WebTests(unittest.TestCase):
         self.repo.get_record.return_value = None
         self.assertEqual(self.client.get('/api/records/features/F-missing').status_code, 404)
 
+    def test_timeline_merges_kinds_newest_first(self):
+        self.login()
+        rows = {
+            'features': [
+                {'id': 'F-1', 'device_id': 'dev-a', 'title': 'A 기능', 'goal': 'g', 'project_id': 'P-1',
+                 'project_name': 'Alpha', 'status': 'completed', 'started_at': '2026-12-01T00:00:00Z'},
+                {'id': 'F-1', 'device_id': 'dev-b', 'title': 'B 기능', 'goal': 'g', 'project_id': 'P-2',
+                 'project_name': 'Beta', 'status': 'active', 'started_at': '2026-12-03T00:00:00Z'}],
+            'reviews': [
+                {'id': 1, 'device_id': 'dev-a', 'feature_id': 'F-1', 'summary': '요약', 'verified': 0,
+                 'created_at': '2026-12-02T00:00:00Z',
+                 'study_meta_json': '{"concepts": [{"name": "개념"}]}'}],
+            'decisions': [
+                {'id': 5, 'device_id': 'dev-b', 'feature_id': 'F-1', 'question': '어떤 저장소?',
+                 'chosen_option': 'Supabase', 'created_at': '2026-12-04T00:00:00Z'}],
+        }
+        self.repo.list_records.side_effect = lambda kind, **kwargs: rows.get(kind, [])
+        items = self.client.get('/api/timeline').json()['items']
+        self.assertEqual([(i['kind'], i['device_id']) for i in items],
+                         [('decisions', 'dev-b'), ('features', 'dev-b'), ('reviews', 'dev-a'), ('features', 'dev-a')])
+        # Same feature id on two devices: the project follows the matching device only.
+        self.assertNotIn('tags', items[0])
+        self.assertEqual(items[0]['project_name'], 'Beta')
+        self.assertEqual(items[2]['title'], 'A 기능')
+
     def test_study_card_reads_children_from_the_features_device(self):
         self.login()
         self.repo.get_record.return_value = {'id': 'F-1', 'device_id': 'dev-b', 'project_id': None}

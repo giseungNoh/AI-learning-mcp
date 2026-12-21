@@ -11,6 +11,7 @@ import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
@@ -33,6 +34,70 @@ OAUTH_COOKIE = "learning_oauth"
 GITHUB_COOKIE = "learning_github"
 GITHUB_OAUTH_COOKIE = "learning_github_oauth"
 RECORD_TYPES = ("features", "decisions", "debug_attempts", "reviews", "daily_reviews", "concepts")
+TIMELINE_LIMIT = 300
+
+
+def _as_dict(value: Any) -> dict:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def build_timeline(repo: Any) -> dict:
+    """Every record kind merged into one newest-first list, so the page filters without refetching.
+
+    Feature ids repeat across devices, so features are matched by (device_id, id).
+    """
+    rows = {kind: repo.list_records(kind, limit=100, recent=True) for kind in RECORD_TYPES}
+    features = {(f.get("device_id"), f.get("id")): f for f in rows["features"]}
+
+    def text(value: Any, limit: int = 160) -> str:
+        return " ".join(str(value or "").split())[:limit]
+
+    items = []
+    for kind, kind_rows in rows.items():
+        for row in kind_rows:
+            key = (row.get("device_id"), row.get("id") if kind == "features" else row.get("feature_id"))
+            feature = features.get(key, {})
+            item = {
+                "kind": kind,
+                "id": row.get("id"),
+                "device_id": row.get("device_id"),
+                "feature_id": row.get("feature_id") if kind != "features" else row.get("id"),
+                "project_id": row.get("project_id") or feature.get("project_id"),
+                "project_name": row.get("project_name") or feature.get("project_name") or "",
+                "status": "",
+            }
+            if kind == "features":
+                item |= {"title": text(row.get("title")), "detail": text(row.get("goal")),
+                         "date": row.get("started_at"), "status": row.get("status") or ""}
+            elif kind == "decisions":
+                item |= {"title": text(row.get("question")), "detail": text(row.get("chosen_option")),
+                         "date": row.get("created_at")}
+            elif kind == "debug_attempts":
+                item |= {"title": text(row.get("symptom")), "detail": text(row.get("outcome")),
+                         "date": row.get("created_at"), "status": row.get("status") or ""}
+            elif kind == "reviews":
+                item |= {"title": text(feature.get("title") or row.get("summary"), 90),
+                         "detail": text(row.get("summary")), "date": row.get("created_at"),
+                         "status": "verified" if row.get("verified") else "draft"}
+            elif kind == "daily_reviews":
+                item |= {"title": f"{row.get('review_date')} 일간 리뷰",
+                         "detail": text(_as_dict(row.get("result_json")).get("summary")),
+                         "date": row.get("created_at")}
+            else:
+                item |= {"title": text(row.get("canonical_name") or row.get("id")),
+                         "detail": text(row.get("category") or row.get("concept_type")),
+                         "date": row.get("last_seen_at") or row.get("first_seen_at")}
+            items.append(item)
+    items.sort(key=lambda item: str(item.get("date") or ""), reverse=True)
+    return {"items": items[:TIMELINE_LIMIT]}
 
 
 class Credentials(BaseModel):
@@ -487,6 +552,10 @@ def create_app(connection: CloudConnection | None = None, *,
             raise HTTPException(400, "프로젝트 필터는 기능 기록에서 사용해 주세요.")
         return {"kind": kind, "items": repository(request).list_records(
             kind, limit=20, offset=offset, project_id=project_id, recent=True)}
+
+    @app.get("/api/timeline")
+    def timeline(request: Request):
+        return build_timeline(repository(request))
 
     @app.get("/api/records/{kind}/{record_id}")
     def detail(request: Request, kind: str, record_id: str, device_id: str | None = None):

@@ -4,7 +4,7 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light"><title>Learning MCP · 내 프로젝트로 배우기</title>
   <link rel="icon" type="image/png" href="/static/favicon.png"><link rel="stylesheet" href="/static/app.css">
-  <script src="/static/app.js" defer></script>
+  <script src="/static/app.js" defer></script><script src="/static/records.js" defer></script>
 </head>
 <body>
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -62,10 +62,14 @@
       </section>
 
       <section id="record-section" class="content-section record-section" aria-labelledby="records-title">
-        <div class="section-heading"><h2 id="records-title">최근 개발 기록</h2><label class="visually-hidden" for="record-kind">기록 종류</label><select id="record-kind"><option value="features">기능 기록</option><option value="decisions">설계 결정</option><option value="debug_attempts">오류 해결</option><option value="reviews">기능 리뷰</option><option value="daily_reviews">일간 리뷰</option><option value="concepts">학습 개념</option></select></div>
-        <div id="project-filter" class="filter-info" hidden><span id="filter-label"></span><button id="clear-project" class="text-button">필터 해제</button></div>
+        <div class="section-heading"><h2 id="records-title">최근 기록 <span id="record-count" class="count-badge"></span></h2><button id="record-reset" type="button" class="text-button" hidden>필터 지우기</button></div>
+        <div class="filter-bar">
+          <input id="record-search" type="search" maxlength="100" placeholder="제목이나 프로젝트로 검색" aria-label="기록 검색">
+          <select id="record-project" aria-label="프로젝트로 걸러 보기"><option value="">모든 프로젝트</option></select>
+        </div>
+        <div id="kind-chips" class="chip-row" role="group" aria-label="기록 종류로 걸러 보기"></div>
         <div id="record-rows" class="record-list"></div><p id="record-empty" class="empty-records" hidden>아직 기록이 없습니다.</p>
-        <div id="record-pager" class="pager" hidden><button id="records-prev" class="outline-button">이전</button><span id="record-page"></span><button id="records-next" class="outline-button">다음</button></div>
+        <div class="pager"><button id="record-more" type="button" class="outline-button" hidden>더 보기</button></div>
       </section>
 
       <section id="settings-section" class="content-section" hidden>
@@ -107,7 +111,7 @@
       </section>
     </div>
   </main>
-  <dialog id="detail-dialog" aria-labelledby="detail-title"><div class="dialog-header"><h2 id="detail-title">기록 상세</h2><button id="close-detail" class="outline-button">닫기</button></div><dl id="detail-content" class="detail-content"></dl></dialog>
+  <dialog id="detail-dialog" aria-labelledby="detail-title"><div class="dialog-header"><h2 id="detail-title">기록 상세</h2><button id="close-detail" class="outline-button">닫기</button></div><div id="detail-content" class="detail-content"></div></dialog>
   <dialog id="github-dialog" aria-labelledby="github-dialog-title">
     <div class="dialog-header"><h2 id="github-dialog-title">GitHub 저장소 연결</h2><button id="close-github-dialog" type="button" class="outline-button">닫기</button></div>
     <div class="github-dialog-body">

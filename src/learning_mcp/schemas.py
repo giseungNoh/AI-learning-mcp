@@ -40,8 +40,13 @@ FEATURE_JSON_SCHEMA = {"type": "object", "properties": {
     "summary": _STR, "code_flow": _STR,
     "before_after_flow": _STR,
     "concepts": {"type": "array", "items": {"type": "object", "properties": {
-        "name": _STR, "intuition": _STR, "code_location": _STR, "known_lang_comparison": _STR},
-        "required": ["name", "intuition"]}},
+        "name": _STR, "intuition": _STR, "explanation": _STR, "example": _STR, "pitfalls": _STR,
+        "code_location": _STR, "code_snippet": _STR, "known_lang_comparison": _STR},
+        "required": ["name", "intuition", "explanation"]}},
+    "key_changes": {"type": "array", "items": {"type": "object", "properties": {
+        "file": _STR, "what_changed": _STR, "why": _STR, "code": _STR},
+        "required": ["file", "what_changed", "why", "code"]}},
+
     "role_split": {"type": "object", "properties": {
         "user_decided": _STR_LIST, "ai_generated": _STR_LIST, "user_refined": _STR_LIST}},
     "unresolved_questions": _STR_LIST,
@@ -157,11 +162,15 @@ def validate_feature_review(value: dict[str, Any], allowed_refs: set[str]) -> di
     concepts_out = []
     raw_concepts = value.get("concepts") or []
     if isinstance(raw_concepts, list):
-        for item in raw_concepts[:15]:
+        for item in raw_concepts[:15]:  # prompt asks for 6; extra ones are kept
             if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip():
                 concepts_out.append({
                     "name": item["name"].strip()[:200],
                     "intuition": str(item.get("intuition") or "").strip()[:1000],
+                    "explanation": str(item.get("explanation") or "").strip()[:2500],
+                    "example": str(item.get("example") or "").strip()[:1500],
+                    "pitfalls": str(item.get("pitfalls") or "").strip()[:800],
+                    "code_snippet": str(item.get("code_snippet") or "").strip("\n")[:2000],
                     "code_location": str(item.get("code_location") or "").strip()[:300],
                     "known_lang_comparison": str(item.get("known_lang_comparison") or "").strip()[:600],
                 })
@@ -175,10 +184,20 @@ def validate_feature_review(value: dict[str, Any], allowed_refs: set[str]) -> di
         if isinstance(x, str) and x.strip()
     ][:10]
     before_after = str(value.get("before_after_flow") or "").strip()[:4000]
+    # Optional study aids are trimmed, not rejected: a long snippet must not fail a whole review.
+    raw_changes = value.get("key_changes") if isinstance(value.get("key_changes"), list) else []
+    key_changes = [{
+        "file": item["file"].strip()[:300],
+        "what_changed": str(item.get("what_changed") or "").strip()[:800],
+        "why": str(item.get("why") or "").strip()[:800],
+        "code": str(item.get("code") or "").strip("\n")[:3000],
+    } for item in raw_changes[:6]
+        if isinstance(item, dict) and isinstance(item.get("file"), str) and item["file"].strip()]
     return {"summary": _string(value.get("summary"), "summary"),
             "code_flow": _string(value.get("code_flow"), "code_flow"),
             "before_after_flow": before_after,
             "concepts": concepts_out,
+            "key_changes": key_changes,
             "role_split": role_split,
             "unresolved_questions": unresolved,
             "ownership": normalized,
