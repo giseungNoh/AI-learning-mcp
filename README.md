@@ -1,6 +1,6 @@
 # Learning MCP
 
-AI(Codex, Gemini CLI)와 함께 개발할 때 남는 **기능 구현 흐름, 설계 결정, 디버깅 과정, Git 증거**를 자동으로 수집하고, 리뷰·학습 개념(CS/개발)·Obsidian 노트·웹 대시보드까지 연결하는 개발자 학습 시스템입니다.
+AI(Codex, Claude Code, Gemini CLI)와 함께 개발할 때 남는 **기능 구현 흐름, 설계 결정, 디버깅 과정, Git 증거**를 자동으로 수집하고, 실제 코드와 개념 설명이 담긴 **학습 카드**로 만들어 Obsidian 노트와 웹 대시보드에 남기는 개발자 학습 시스템입니다.
 
 ---
 
@@ -28,10 +28,61 @@ git clone https://github.com/giseungNoh/AI-learning-mcp.git && cd AI-learning-mc
 
 ## 일상 사용 흐름
 
-1. **평소처럼 개발**: Codex 또는 Gemini CLI에서 코드 변경 작업을 시작하면 MCP가 자동으로 `ensure_feature` → `record_decision` / `record_debug_attempt` → `complete_feature`를 호출합니다.
+1. **평소처럼 개발한다.** 코딩 에이전트에서 코드 변경 작업을 시작하면 MCP가 `ensure_feature` → `record_decision` / `record_debug_attempt` → `complete_feature`를 호출해 기록합니다.
    - 단순 질문, 읽기 전용 조사, 사소한 오타·포맷팅 수정에는 기능을 시작하지 않습니다.
-2. **백그라운드 리뷰 & Obsidian 저장**: 상시 실행 중인 Worker(`com.learning-mcp.worker`)가 완료된 기능의 리뷰 초안과 CS/개발 개념을 생성해 Obsidian Vault(`dev/wiki`)에 `.md`로 저장합니다.
-3. **클라우드 동기화 & 웹 대시보드**: 기록이 쌓일 때마다 백그라운드에서 Supabase로 자동 동기화되며, `~/Applications/Learning MCP.app`(`https://ai-learning-mcp.vercel.app`)에서 프로젝트·기록·기기·GitHub 커밋/PR을 확인할 수 있습니다.
+   - 제목·목표·결정·디버깅 메모는 한국어로 기록됩니다. 코드 식별자, 경로, 명령어, 오류 메시지는 원문 그대로입니다.
+2. **작업을 완료 처리하면 학습 카드가 만들어진다.** 상시 실행 중인 Worker(`com.learning-mcp.worker`)가 그 기능의 실제 코드 변경과 기록을 AI에 넘겨 리뷰를 만듭니다. 몇 분 걸립니다.
+3. **Obsidian과 웹에 같은 내용이 남는다.**
+   - Obsidian: `dev/wiki/projects/<프로젝트>/features/<기능 ID>/review-<제목>.md`
+   - 웹: `~/Applications/Learning MCP.app` 또는 `https://ai-learning-mcp.vercel.app`
+4. **읽고, 이해했으면 확인한다.** 확인한 리뷰만 "검증됨"이 되고, 책 집필에서 내 판단의 근거로 쓸 수 있습니다.
+
+### 학습 카드에 들어가는 것
+
+| 구역 | 내용 |
+|---|---|
+| 한눈에 보기 | 목표, 무엇을 했는지, 완료 조건 |
+| 무엇이 어떻게 바뀌었나 | 이전/이후 비교, 실행 흐름 단계 |
+| 바뀐 코드 | 실제 변경에서 가져온 코드와 그 이유 (웹에서는 복사 버튼) |
+| 알아야 할 개념 | 개념마다 처음부터 쓴 설명, 예시, 해당 코드, 주의할 점 |
+| 누가 무엇을 했나 | 내가 결정한 것, AI에 맡긴 것, 영역별 기여도와 그렇게 본 이유 |
+| 그다음 | 검토한 대안, 아직 부족한 부분, 다음에 공부할 것(공식 자료 링크), 더 생각해 볼 질문 |
+
+### 웹 대시보드에서 기록 찾기
+
+- **최근 기록**에 기능, 설계 결정, 오류 해결, 리뷰, 일간 리뷰, 개념이 최신순 한 목록으로 나옵니다(최근 300건).
+- 위쪽에서 **종류 칩**, **프로젝트 선택**, **검색창**으로 걸러 봅니다. "필터 지우기"로 한 번에 풉니다.
+- 기능이나 리뷰를 누르면 학습 카드가 열립니다. 결정·오류 해결 기록에는 "이 기록이 속한 기능의 학습 카드 보기" 버튼이 있습니다.
+
+---
+
+## 이렇게 쓰는 걸 추천합니다
+
+학습 카드의 품질은 작업 중에 남긴 기록에서 나옵니다. 아래 순서로 쓰면 카드가 가장 쓸모 있게 나옵니다.
+
+**작업 전**
+- **기능 하나에 결과 하나.** "자막 줄바꿈 수정"처럼 끝났는지 판단할 수 있는 크기로 시작합니다. 여러 일을 한 기능에 넣으면 리뷰가 흐려집니다.
+- **내가 맡을 판단을 먼저 말한다.** 예: "분할 기준은 내가 정할게, 구현은 맡길게." 이 구분이 카드의 "누가 무엇을 했나"가 됩니다.
+
+**작업 중**
+- **결정은 이유와 함께 내 말로 남긴다.** 예: "A 대신 B로 가자. 서버리스라 메모리 세션이 유지 안 되니까." 기록이 없으면 기여도가 전부 "AI 주도 · 미검증"으로 나옵니다.
+- **막히면 답을 받기 전에 가설부터 말한다.** 예: "내 생각엔 캐시가 원인 같아. 확인해 줘." 가설 → 확인 → 결과가 디버깅 기록으로 남습니다.
+
+**작업 후**
+- **커밋한 뒤에 완료 처리한다.** 커밋이 있으면 그 기능의 변경만 리뷰에 들어갑니다. 커밋 없이 완료하면 작업 폴더에 있던 다른 수정까지 섞입니다.
+- **그날 안에 카드를 5분 읽는다.** "한눈에 보기 → 바뀐 코드 → 알아야 할 개념" 순서로 읽고, "더 생각해 볼 질문" 중 하나에 직접 답해 봅니다.
+- **이해했으면 확인한다.** 에이전트에게 "이 리뷰 확인했어"라고 말하면 `record_review_confirmation`으로 검증됨이 됩니다. 읽지 않은 리뷰는 확인하지 않습니다.
+
+**주 1회**
+- Obsidian에서 카드들의 "아직 부족한 부분"과 "다음에 공부할 것"을 훑어봅니다. 두 번 이상 나온 주제는 개념 노트(Vault의 `templates/learning-mcp/concept-from-feature.md`)로 정리하거나 책 챕터 후보로 올립니다.
+
+**어디서 읽을까**
+- Obsidian이 열려 있는 기기에서는 Obsidian이 편합니다. 직접 고치고 다른 노트와 연결할 수 있습니다. 자동 생성 구역(`learning-mcp:review:start` ~ `end`) 밖에 쓴 메모는 다시 생성해도 유지됩니다.
+- Obsidian이 없는 곳에서는 웹 대시보드를 씁니다.
+
+**피할 것**
+- 오타 수정 같은 사소한 일까지 기능으로 기록하기.
+- 리뷰를 읽지 않고 쌓아 두기. 카드는 읽을 때만 학습이 됩니다.
 
 ---
 
@@ -46,6 +97,8 @@ git clone https://github.com/giseungNoh/AI-learning-mcp.git && cd AI-learning-mc
 | macOS Worker 자동 실행 재설치 | `.venv/bin/learning-mcp-cli install-worker-autostart` |
 | macOS 앱 런처만 재빌드 | `./scripts/build_macos_launcher.sh https://ai-learning-mcp.vercel.app` |
 | 로컬 웹 대시보드 직접 실행 | `.venv/bin/python -m learning_mcp.web.app --port 8765` |
+| Obsidian 리뷰 노트를 현재 형식으로 다시 쓰기 | `.venv/bin/learning-mcp-cli reexport-reviews` |
+| 책 집필용 evidence bundle 내보내기 | `.venv/bin/learning-mcp-cli export-book-evidence --project <프로젝트 폴더 이름>` |
 | 단위 테스트 실행 | `.venv/bin/python -m unittest discover -s tests` |
 
 - [확장 및 학습 계획](plan.md)
@@ -62,7 +115,7 @@ MCP의 `sync_codex_session`은 작업 ID를 즉시 반환합니다. Worker가 �
 
 기능 종료 시 Git 증거는 정확한 종료 시점을 보존하기 위해 호출 안에서 캡처합니다. `request_feature_review`와 `request_daily_review`는 Gemini 분석을 작업 큐에 넣습니다. Worker는 압축된 근거를 전달하고 JSON 응답의 구조와 근거 ref를 검증한 뒤, Python 코드로 리뷰와 Obsidian 노트를 저장합니다. 기술 개념이 나오면 별도의 격리된 Antigravity 검색으로 기술 소유자의 문서, 표준, 원 논문 링크를 찾습니다. 검색 결과에서 확인되지 않은 URL은 만들지 않습니다. 생성 영역은 `LEARNING_MCP_OBSIDIAN_BASE_DIR` 아래에 만들며 기존 사용자 메모를 보존합니다.
 
-실제 Gemini 분석에는 인증된 [Antigravity CLI `agy`](https://www.antigravity.google/docs/cli/headless/) 또는 [Gemini CLI](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/headless.md)가 필요합니다. `agy`가 있으면 기본적으로 Gemini 모델 `gemini-3.8-flash-medium`을 사용하며, `LEARNING_MCP_GEMINI_MODEL`로 바꿀 수 있습니다. 기본 실행 파일이 PATH에 없으면 `LEARNING_MCP_GEMINI_EXECUTABLE`, 백엔드 선택이 필요하면 `LEARNING_MCP_GEMINI_BACKEND=agy` 또는 `gemini`를 설정하세요. `LEARNING_MCP_OBSIDIAN_VAULT`도 본인 Vault 경로로 설정해야 실제 Vault에 저장됩니다.
+리뷰 생성에는 로그인된 CLI가 하나 필요합니다: [Antigravity CLI `agy`](https://www.antigravity.google/docs/cli/headless/), [Gemini CLI](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/headless.md), 또는 Codex CLI(`codex`). Worker는 설치된 것을 `agy` → `gemini` → `codex` 순서로 찾아 씁니다. Codex는 읽기 전용 샌드박스의 빈 임시 폴더에서 실행하고, 공식 자료 검색에는 Codex 웹 검색을 씁니다. `agy`가 있으면 기본적으로 Gemini 모델 `gemini-3.8-flash-medium`을 사용하며, `LEARNING_MCP_GEMINI_MODEL`로 바꿀 수 있습니다. 기본 실행 파일이 PATH에 없으면 `LEARNING_MCP_GEMINI_EXECUTABLE`, 백엔드를 직접 고르려면 `LEARNING_MCP_GEMINI_BACKEND=agy`, `gemini` 또는 `codex`를 설정하세요. Codex 모델은 `LEARNING_MCP_CODEX_MODEL`로 바꿉니다. `LEARNING_MCP_OBSIDIAN_VAULT`도 본인 Vault 경로로 설정해야 실제 Vault에 저장됩니다.
 
 자동 시작을 설치하지 않은 환경에서는 MCP 서버와 별도로 `uv run learning-mcp-worker`를 실행해야 합니다. `uv`가 없으면 프로젝트에서 `PYTHONPATH=src python -m learning_mcp.worker`로 실행할 수 있습니다(Windows PowerShell: `$env:PYTHONPATH='src'; python -m learning_mcp.worker`). Gemini 호출에 실패하면 해당 작업은 재시도 후 `failed`가 되며 `get_job_status`에서 오류를 확인할 수 있습니다.
 
@@ -233,7 +286,11 @@ uv run learning-mcp
 | `LEARNING_MCP_MAX_MANIFEST_CHARS` | manifest 최대 문자 수 | `8000` |
 | `LEARNING_MCP_MAX_EVIDENCE_CHARS` | evidence 응답 최대 문자 수 | `12000` |
 | `LEARNING_MCP_PROJECT_ROOT` | CLI `current`의 레거시 기본값 | 현재 실행 폴더 |
+| `LEARNING_MCP_GEMINI_BACKEND` | 리뷰 생성 CLI (`agy`, `gemini`, `codex`) | 설치된 것 중 첫 번째 |
+| `LEARNING_MCP_CODEX_MODEL` | Codex로 리뷰할 때 쓸 모델 | Codex 기본값 |
 | `LEARNING_MCP_OFFICIAL_DOCS_EXECUTABLE` | 공식 자료 검색용 Antigravity 실행 파일 | `agy` |
+| `LEARNING_MCP_OFFICIAL_DOCS_BACKEND` | 공식 자료 검색 CLI (`agy`, `codex`) | `agy`, 없으면 `codex` |
+| `LEARNING_MCP_DEVICE_ID_FILE` | 클라우드 동기화용 기기 ID 파일 | `~/.config/learning-mcp/device_id` |
 
 MCP feature 시작에는 `LEARNING_MCP_PROJECT_ROOT`를 사용하지 않습니다. 현재 프로젝트의 Git 루트가 tool 호출 인자로 반드시 전달됩니다.
 
@@ -756,16 +813,19 @@ dev/learning-mcp/projects/shop-api/features/F-20260825-001/review-상품-키워�
 # F-20260825-001 — 상품 키워드 검색 API
 ```
 
-리뷰 Markdown에는 다음 항목이 들어갑니다.
+리뷰 노트는 웹 학습 카드와 같은 순서로 구성됩니다.
 
-- feature ID, 상태, 시작·종료 시각
-- 요청한 기능과 사용자가 맡은 판단 범위
-- 리뷰 요약과 코드 실행 흐름
-- 영역별 기여도
-- 다른 기술과 대안
-- 반복 약점과 다음 학습 주제
-- 다음 학습 주제의 공식 문서·표준·원 논문 링크
+- 한눈에 보기: 목표, 요약, 완료 조건
+- 무엇이 어떻게 바뀌었나: 이전/이후 콜아웃, 실행 흐름
+- 바뀐 코드: 파일별로 무엇을 왜 바꿨는지와 실제 코드 블록
+- 알아야 할 개념: 개념마다 한 줄 설명, 자세한 설명, 예시, 해당 코드, 주의할 점
+- 누가 무엇을 했나: 역할 분리와 영역별 기여도 표(확신도, 이유)
+- 검토한 대안, 아직 부족한 부분, 다음에 공부할 것(공식 자료 링크), 더 생각해 볼 질문
 - token 사용량
+
+리뷰에는 실제 코드 일부가 들어가며, 리뷰는 클라우드로 동기화됩니다. AI에 넘기기 전에 `.env`, `*.pem`, `secrets/*` 같은 경로는 제외하고 토큰·비밀번호 패턴은 가립니다. 프로젝트 루트의 `.learningignore`에 제외할 경로를 더 적을 수 있습니다.
+
+노트 형식이 바뀌었거나 폴더를 옮겼다면 `learning-mcp-cli reexport-reviews`로 각 기능의 최신 리뷰를 다시 씁니다.
 
 일간 학습에서 생성되는 `dev/learning-mcp/concepts/` 노트에도 `공식 문서` 구역이 추가됩니다. 공식 자료 검색은 임시 작업공간에서 Antigravity의 `search_web`만 사용하며 URL 본문, 로컬 파일, 명령, 브라우저, MCP 도구는 사용하지 않습니다. 검색 결과에서 권위 있는 URL을 확인할 수 없으면 `검색으로 확인된 공식 문서 없음`으로 남깁니다. 이 별도 검색의 모델 사용량은 Antigravity/Gemini 계정 쪽에서 발생하며 Codex 대화 토큰 집계에는 포함되지 않습니다.
 
@@ -781,16 +841,19 @@ dev/learning-mcp/debugging/
 책 집필 연결:
 
 ```text
-검증된 feature review
+리뷰 저장 → book-evidence bundle 자동 생성 (status: ready)
         ↓
-$promote-feature-to-book
+/write-book <프로젝트 폴더 이름>
         ↓
-learning evidence bundle
-        ↓
-chapter-writer
-        ↓
-read-only chapter-reviewer
+chapter-writer → read-only chapter-reviewer
 ```
+
+bundle은 `projects/<프로젝트 폴더 이름>/book-evidence/`에 만들어지며 바뀐 코드와 개념 설명을 담습니다. 근거는 두 단계로 나뉩니다.
+
+| bundle 상태 | 챕터에 쓸 수 있는 것 |
+|---|---|
+| `ready` (자동 생성) | 기록된 사실: 커밋, 바뀐 코드, 결정 기록, 디버깅 기록 |
+| `verified` (내가 확인한 리뷰) | 위 내용 + "내가 판단했다 / 이해했다" 같은 본인 판단 주장 |
 
 `promote-feature-to-book`은 경험 주장을 feature/decision/debug ID와 연결하고, 코드 주장을 commit SHA와 파일 경로로 다시 검증하도록 요구합니다. 생성된 예시를 실제로 겪은 사건처럼 기록하면 안 됩니다.
 
@@ -946,7 +1009,9 @@ Inspector 실행에는 Node.js의 `npx`가 필요할 수 있습니다.
 - 리뷰의 기여도는 Agent의 제안이며 사용자의 확인이 최종 판정입니다.
 - feature 완료 전에 리뷰를 저장하지 않아도 서버가 막지는 않으므로 skill의 작업 순서를 따라야 합니다.
 - Git 저장소가 아닌 프로젝트는 추적할 수 없습니다.
-- `project_slug`는 현재 영문 소문자·숫자 중심으로 정규화됩니다. 한글 이름만 사용하면 `project`가 될 수 있으므로 여러 한글 프로젝트에서는 `project_name`에 구분 가능한 영문 이름을 주는 편이 안전합니다.
+- 프로젝트 폴더 이름(`project_slug`)은 기능을 처음 만들 때 정해집니다. 영문 이름이면 그대로, 한글 이름이면 Git 원격 저장소 이름, 그것도 없으면 한글 이름을 씁니다. 이미 만든 기능의 폴더 이름은 자동으로 바뀌지 않습니다.
+- 여러 기기에서 쓰면 기록은 기기별로 구분되어 클라우드에 저장됩니다. 모든 기기의 클라이언트를 같은 버전으로 맞춰야 동기화됩니다.
+- 기존 리뷰는 만들어진 당시 형식 그대로입니다. 새 형식(실제 코드, 자세한 개념)은 새로 생성한 리뷰에만 들어갑니다.
 - 아직 자동 commit이나 자동 push는 하지 않습니다. Git 변경은 읽기 전용으로 수집합니다.
 - LangGraph는 사용하지 않습니다. 중단·재개, 승인 분기, 재검토 loop가 복잡해질 때 도입을 검토합니다.
 
@@ -987,6 +1052,19 @@ session을 feature 시작 후에 연결하면 측정값이 `whole-session`이 �
 ### 대화가 다른 Codex 작업과 섞였을 때
 
 병렬 작업 중 `session_file="latest"`를 사용했을 가능성이 있습니다. 해당 feature에 정확한 rollout JSONL 경로를 연결합니다.
+
+### 학습 카드에 "AI 리뷰가 아직 없습니다"가 계속 보일 때
+
+리뷰 작업이 실패했을 가능성이 큽니다. 작업은 3번 재시도한 뒤 멈춥니다.
+
+1. Worker가 도는지 확인합니다: `.venv/bin/learning-mcp-cli status`
+2. 실패 원인을 봅니다:
+   ```bash
+   sqlite3 data/learning.db "select id, job_type, feature_id, status, error from jobs order by id desc limit 5"
+   ```
+   - `... CLI unavailable`: `agy`, `gemini`, `codex` 중 하나를 설치하고 로그인합니다.
+   - `must be ...` 같은 형식 오류: AI 응답이 검증에 걸린 것입니다. 다시 요청하면 대개 통과합니다.
+3. 에이전트에게 "`<기능 ID>` 리뷰 다시 요청해 줘"라고 말합니다(`request_feature_review`).
 
 ### Obsidian 파일이 생성되지 않을 때
 
