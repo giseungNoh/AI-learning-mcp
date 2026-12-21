@@ -101,6 +101,21 @@ class SupabaseRepositoryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.repo.list_records(table, limit=limit)
 
+    def test_get_record_returns_owner_scoped_row(self):
+        row = {'id': 'F-one', 'title': 'Test'}
+        self.repo._owner = OWNER
+        with patch.object(self.repo, '_request', return_value=[row]) as call:
+            self.assertEqual(self.repo.get_record('features', 'F-one'), row)
+            path = call.call_args.args[0]
+            self.assertTrue(path.startswith('/rest/v1/learning_features?'))
+            self.assertIn('owner_id=eq.' + OWNER, path)
+            self.assertIn('id=eq.F-one', path)
+        with patch.object(self.repo, '_request', return_value=[]):
+            self.assertIsNone(self.repo.get_record('features', 'missing'))
+        for table, ident in [('arbitrary', 'x'), ('features', ''), ('features', 'x' * 201)]:
+            with self.assertRaises(ValueError):
+                self.repo.get_record(table, ident)
+
     def test_one_atomic_rpc_and_count_verification(self):
         tables = {name: [] for name in TABLES}
         counts = {name: 0 for name in TABLES}
