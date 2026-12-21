@@ -18,7 +18,8 @@ development_concepts and cs_concepts (arrays of {name, canonical_id, explanation
 why_it_appeared or connection_to_today, related_concepts, evidence_refs}),
 weaknesses (array of {concept, reason, confidence, evidence_refs}),
 review_candidates (array of strings). Cite only supplied refs. Do not infer a user weakness
-from AI-authored text or token counts. Use empty arrays when evidence is insufficient."""
+from AI-authored text or token counts. Use empty arrays when evidence is insufficient.
+Language: write every natural-language string value in Korean, because the developer studies these records in Korean. Keep JSON keys, code identifiers, file paths, commands, error messages, canonical_id values, evidence refs and ownership labels exactly as they are."""
 
 FEATURE_PROMPT = """Review this completed feature using only supplied evidence so the developer can study it and later turn it into an Obsidian study book. Return JSON with:
 - summary: concise overview of what changed and why;
@@ -29,7 +30,8 @@ FEATURE_PROMPT = """Review this completed feature using only supplied evidence s
 - unresolved_questions: array of open questions or edge cases worth revisiting later;
 - ownership (requirements, architecture, implementation, debugging, testing; each {label, confidence, reason, evidence_refs});
 - alternatives, weaknesses, next_topics.
-Ownership labels: human-led, shared, ai-led-verified, ai-led-unverified. Do not infer ownership from token counts. Cite only supplied refs. Never invent events not present in the evidence."""
+Ownership labels: human-led, shared, ai-led-verified, ai-led-unverified. Do not infer ownership from token counts. Cite only supplied refs. Never invent events not present in the evidence.
+Language: write every natural-language string value in Korean, because the developer studies these records in Korean. Keep JSON keys, code identifiers, file paths, commands, error messages, canonical_id values, evidence refs and ownership labels exactly as they are."""
 
 
 def _safe_git_listing(content: str, root: Path | None) -> str:
