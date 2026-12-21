@@ -77,6 +77,40 @@ class ObsidianNoteTests(unittest.TestCase):
         self.assertIn("```python", bullet)
         self.assertEqual(_format_concept_bullet({"name": "DP", "intuition": "i"}), "- **DP**: i")
 
+    def test_review_note_follows_the_study_card_layout(self):
+        from learning_mcp.obsidian import render_review
+        feature = {"id": "F-1", "title": "자막 수정", "goal": "줄바꿈 유지", "project_slug": "studio",
+                   "started_at": "2026-12-21", "finished_at": None, "success_conditions": ["테스트 통과"],
+                   "user_owned_scope": ["최종 확인"], "ai_allowed_scope": ["구현"]}
+        review = {"summary": "요약", "code_flow": "1. 실행", "ownership": OWNERSHIP, "alternatives": [],
+                  "weaknesses": ["근거 | 부족"], "next_topics": ["DP 복습"], "verified": False,
+                  "official_sources": [{"topic_key": "next-topic:0", "title": "문서", "url": "https://e.example/d",
+                                        "publisher": "Pub", "reason": "기준"}],
+                  "study_meta": {"before_after_flow": "이전: 한 줄 입력 → 이후: 여러 줄 입력",
+                                 "concepts": [{"name": "textarea", "intuition": "여러 줄 칸", "explanation": "설명"}]}}
+        note = render_review(feature, review, {})
+        headings = [line for line in note.splitlines() if line.startswith("## ")]
+        self.assertEqual(headings, ["## 한눈에 보기", "## 무엇이 어떻게 바뀌었나", "## 알아야 할 개념",
+                                    "## 누가 무엇을 했나", "## 아직 부족한 부분", "## 다음에 공부할 것",
+                                    "## 토큰 사용량"])
+        self.assertIn("> [!failure] 이전\n> 한 줄 입력", note)
+        self.assertIn("  requirements: shared\n", note)          # frontmatter keeps the label only
+        self.assertIn("| 요구사항 | 함께 진행 | 50% | 기록 |", note)
+        self.assertIn("- DP 복습\n  - [문서](https://e.example/d)", note)
+        self.assertNotIn("## 참고한 공식 자료", note)              # the only source is under its topic
+
+    def test_project_slug_survives_names_without_ascii_letters(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from learning_mcp.service import project_slug
+        root = Path("/tmp/x")
+        self.assertEqual(project_slug("AI Learning MCP", root), "ai-learning-mcp")
+        with patch("learning_mcp.projects.repository_key",
+                   return_value=("remote:https://github.com/me/4cut4cut-studio", "https://github.com/me/4cut4cut-studio")):
+            self.assertEqual(project_slug("캡컷 플러그인", root), "4cut4cut-studio")
+        with patch("learning_mcp.projects.repository_key", return_value=(None, None)):
+            self.assertEqual(project_slug("캡컷 플러그인", root), "캡컷-플러그인")
+
 
 if __name__ == "__main__":
     unittest.main()

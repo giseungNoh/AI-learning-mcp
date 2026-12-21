@@ -5,7 +5,10 @@ description: Turn verified Learning MCP feature reviews into evidence bundles fo
 
 # Promote Feature to Book
 
-1. Use only reviews marked verified.
+1. Know the two evidence tiers and keep them apart:
+   - `ready` bundles are written automatically when a review is saved. Use them for recorded facts: commits, changed code, decision records, debugging records.
+   - `verified` bundles come from reviews the user confirmed. Only these support claims about the user's own judgment or understanding ("I decided", "I understood", "I found").
+   Promote a bundle to `verified` only from a review marked verified.
 2. Group related feature reviews, decisions, and debugging cases by one teachable concept. Do not create one chapter per feature by default.
 3. Recheck every experience claim against feature/debug/decision IDs and every code claim against a commit SHA and source path.
 4. Separate historical code, current code, and proposed code explicitly.
@@ -15,6 +18,7 @@ description: Turn verified Learning MCP feature reviews into evidence bundles fo
    - feature review paths;
    - decision and debugging refs;
    - commits;
+   - changed code (`key_changes`) and the concepts it teaches;
    - verified human reasoning;
    - unresolved uncertainty.
 6. Pass the bundle to the existing chapter writer as optional learning evidence.
