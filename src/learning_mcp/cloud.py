@@ -369,6 +369,19 @@ class SupabaseRepository:
             "connected_at": now,
         }
         try:
+            # Remove any stale link holding the same (owner_id, host, repository_id) on a different project_id
+            # so PostgREST on_conflict=owner_id,project_id does not fail with 409 on the secondary unique key.
+            stale_params = urlencode({
+                "owner_id": f"eq.{owner}",
+                "host": "eq.github.com",
+                "repository_id": f"eq.{repo['id']}",
+                "project_id": f"neq.{target['id']}",
+            })
+            self._request(
+                f"/rest/v1/learning_project_repositories?{stale_params}",
+                method="DELETE",
+                extra_headers={"Prefer": "return=minimal"},
+            )
             self._request(
                 "/rest/v1/learning_project_repositories?on_conflict=owner_id,project_id",
                 repo_payload,
